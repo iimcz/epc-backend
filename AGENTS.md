@@ -1,0 +1,202 @@
+# AGENTS.md — Emulation Station
+
+Local backend for **emulation-station-ui** and a **gRPC agent** (TmsAgent) remotely
+controlled by **tms-backend**. Runs on the game machine itself: receives packages over
+gRPC, stores them on local disk, and serves them to the local UI for streaming.
+
+## Role in the system
+
+```
+tms-backend (central, has DB, RSA private key for JWT signing)
+    │  gRPC (TmsAgent contract, port 6001)
+    │  HTTP (JWKS endpoint: /.well-known/jwks.json — public key only)
+    ▼
+emulation-station (this project, on the game machine)
+    │  HTTP (REST, port 5239, JWT bearer auth in Jwt mode)
+    ▼
+emulation-station-ui (SvelteKit, local browser)
+```
+
+- **No database.** All state lives as JSON files + downloaded content under a single
+  data directory (default `./data`, configurable via `Station:DataDirectory`).
+- **Offline-capable.** Once packages are downloaded, the station operates without
+  internet. Registration with tms-backend is retried in the background and is not
+  required for local operation. In JWT mode, the JWKS public key is cached locally so
+  token verification keeps working when tms-backend is temporarily unreachable.
+- **Self-contained deployment.** Published as a self-contained .NET binary (no separate
+  runtime needed). Target: Linux (`linux-x64`), installs into `/opt/emulation-station`.
+
+## Stack
+
+- .NET 10, ASP.NET Core (minimal APIs for HTTP, gRPC server for the agent contract)
+- gRPC server (`Grpc.AspNetCore`) — contract in `Protos/tms_agent.proto` (copied from
+  `tms-backend/Protos/tms_agent.proto`; that file is the source of truth, keep in sync)
+- JWT bearer auth (`Microsoft.AspNetCore.Authentication.JwtBearer`) — validates tokens
+  issued by tms-backend using its RSA public key (fetched via JWKS, cached locally)
+- File-based storage (no EF Core, no database)
+- Self-contained publish: `<PublishSelfContained>` when a RuntimeIdentifier is set,
+  target `linux-x64`
+
+## Commands
+
+```sh
+dotnet build
+dotnet run                                    # dev: HTTP on :5239, gRPC on :6001
+
+# Self-contained Linux publish (run on Linux or with cross-compilation):
+dotnet publish -c Release -r linux-x64 --self-contained true -o publish/linux-x64
+
+# Install to /opt (Linux):
+sudo mkdir -p /opt/emulation-station
+sudo cp -r publish/linux-x64/* /opt/emulation-station/
+sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relative)
+```
+
+## Layout
+
+- `Program.cs` — composition root; DI extensions in `Extensions/ServiceCollectionExtensions.cs`
+- `Protos/tms_agent.proto` — gRPC contract (source of truth lives in tms-backend; copy here)
+- `Auth/` — authentication helpers:
+  - `AppRoles.cs` — role constants (must match tms-backend)
+  - `UserAccess.cs` — role extraction from ClaimsPrincipal + per-game access checks
+- `Grpc/TmsAgentService.cs` — gRPC server implementing the TmsAgent service (no auth)
+- `Storage/` — file-based persistence:
+  - `LocalPackageStore.cs` — JSON-file store for packages, kiosks, station state
+  - `PackageRecord.cs` / `KioskRecord.cs` — persisted record types
+  - `PackageStateKind.cs` — state enums (mirror the proto enums)
+- `Services/` — business logic:
+  - `PackageManager.cs` — import/delete orchestration (upsert semantics per TMS_AGENT.md)
+  - `DownloadService.cs` — downloads packages from presigned URLs, extracts archives
+  - `RegistrationService.cs` — registers with tms-backend, retries until success
+  - `StreamService.cs` — manages emulator sessions (Linux-only)
+  - `JwksCacheService.cs` — fetches/caches/refreshes the JWKS public keys from tms-backend
+- `Endpoints/` — HTTP API for the UI:
+  - `GameEndpoints.cs` — `GET /api/games`, `GET /api/games/{id}` (role-filtered in JWT mode)
+  - `StreamEndpoints.cs` — `GET/POST /api/stream/{id}[/start|/stop]` (role-checked in JWT mode)
+  - `StationEndpoints.cs` — `GET /api/station/health` (anonymous), `GET /api/station/info`
+  - `AuthEndpoints.cs` — `GET /api/auth/me` (introspection: auth mode + user roles)
+- `Options/` — validated options classes:
+  - `StationOptions.cs` — data directory, device ID
+  - `TmsBackendOptions.cs` — registration config
+  - `GrpcServerOptions.cs` — gRPC port
+  - `AuthOptions.cs` — auth mode (`None`/`Jwt`) + JWT validation settings
+
+## Data directory layout
+
+```
+{DataDirectory}/          (default: ./data, resolved to absolute at startup)
+  station.json            — device ID (persisted across restarts)
+  jwks-cache.json         — cached JWKS public keys (for offline JWT verification)
+  packages/
+    {id}.json             — PackageRecord metadata
+    {id}/                 — downloaded package content (extracted)
+  kiosks/
+    {id}.json             — KioskRecord metadata
+    {id}/                 — downloaded kiosk content (extracted)
+```
+
+Everything the station needs lives under this one folder — the installation is fully
+self-contained and can be relocated by moving the folder.
+
+## Authentication
+
+Two modes, toggled via `Auth:Mode` in appsettings:
+
+### `None` (loginless — for offline deployments)
+
+- No auth middleware, no authorization policies.
+- All endpoints anonymous. All games visible to everyone.
+- `GET /api/auth/me` returns `{ "authMode": "None", "roles": ["Administrator", "Researcher", "Guest"] }`.
+
+### `Jwt` (validate tms-backend JWTs)
+
+- JWT bearer auth validates tokens using tms-backend's **RSA public key** (no shared secret).
+- Public keys are fetched from tms-backend's `/.well-known/jwks.json` on startup, cached
+  to `data/jwks-cache.json`, and refreshed hourly in the background.
+- If tms-backend is unreachable, the cached keys keep token verification working.
+- Fallback authorization policy: every endpoint requires an authenticated user unless
+  marked `AllowAnonymous()`. Only `/api/station/health` and `/api/auth/me` are anonymous.
+- **Role-based game filtering**: the JWT carries role claims (`Administrator`, `Researcher`,
+  `Guest`). Each game package has `AllowedRoles` (set at import time). A user sees a game
+  if their roles intersect with `AllowedRoles`, **or** if they have the `Administrator`
+  role (admin override). Unauthorized access returns 404 (not 403) to avoid revealing
+  which games exist.
+- The gRPC TmsAgent service (port 6001) has **no auth** — it's a separate trust boundary
+  (local network, gated by the registration secret).
+
+### How the UI authenticates (JWT mode)
+
+The SvelteKit server-side handles the JWT — the browser never sees it:
+
+1. User submits login form → SvelteKit server action calls tms-backend `POST /api/auth/login`
+2. SvelteKit stores `accessToken` + `refreshToken` in httpOnly cookies
+3. SvelteKit server-side calls emulation-station API with `Authorization: Bearer {accessToken}`
+4. On 401 (token expired after 15 min), SvelteKit calls tms-backend `POST /api/auth/refresh`
+   and retries
+
+## Conventions
+
+- **Options classes** are validated with `AddOptionsWithValidateOnStart` + DataAnnotations.
+- **Prefer minimal API endpoint groups** and `IServiceCollection` extension methods
+  (`.AddX()`) for anything larger than a few lines.
+- **Comments only for non-obvious information** (rationale, gotchas); no restating of names.
+- **snake_case in proto** is intentional — the C# generator keeps valid identifiers as-is,
+  so generated methods are e.g. `ImportGameAsync` (server) while the backend's client calls
+  `import_gameAsync`.
+- **Game JSON is stored verbatim.** Copy-from-PC relies on the exact JSON being returned
+  from `list_meta_game`. Parse tolerantly, never re-serialize.
+- **Import is an upsert.** Same ID = update (e.g. new URL), same URL = no-op (no redownload).
+  Content is immutable per URL.
+- **Device IDs are normalized** (trimmed, lower-invariant) and treated as immutable.
+- **Role checks return 404, not 403** — don't reveal which games exist to unauthorized users.
+
+## gRPC contract (TmsAgent)
+
+See `../TMS_AGENT.md` for the full agent-side notes and `../tms-backend/Protos/tms_agent.proto`
+for the wire contract. Summary of what tms-backend calls:
+
+| Method | Purpose |
+|--------|---------|
+| `ping` | Cheap liveness probe (3s deadline from backend) |
+| `import_game` | Download a game package; upsert semantics |
+| `import_kiosk` | Download a kiosk; upsert semantics |
+| `delete_game` / `delete_kiosk` | Remove by ID; `DELETE_NOT_FOUND` if absent |
+| `list_meta_game` / `list_meta_kiosk` | Everything on the machine, with current state |
+
+Error codes: `IMPORT_OK`, `IMPORT_URL_NOT_VALID` (stale URL / S3 unreachable from this machine).
+`DELETE_OK`, `DELETE_NOT_FOUND`.
+
+State kinds: `DOWNLOADING`, `WAITING_FOR_DEPENDENCIES`, `READY` (games);
+`DOWNLOADING`, `READY` (kiosks). `progress_percent` (0–100) is set during downloads.
+
+## Platform notes
+
+- **Target: Linux.** The actual emulation (launching emulators) is Linux-only.
+- **Development: Windows is fine.** The HTTP API, gRPC server, file storage, JWT auth,
+  and registration all work on Windows. Only `StreamService` emulator launching is gated
+  behind `OperatingSystem.IsLinux()`.
+- **Self-contained publish** bundles the .NET runtime — no `dotnet` install needed on
+  the target machine.
+- **Distribution:** install to `/opt/emulation-station` (primary), AppImage/Flatpak later.
+  All cache and downloaded files go into the data directory under the install folder.
+
+## Configuration
+
+Key settings in `appsettings.json`:
+
+| Section | Key | Purpose |
+|---------|-----|---------|
+| `Station:DataDirectory` | | Where all state lives (default `./data`) |
+| `Station:DeviceId` | | Machine ID for registration (auto-derived if empty) |
+| `TmsBackend:BaseUrl` | | tms-backend URL to register with |
+| `TmsBackend:RegistrationSecret` | | Shared secret (matches `PcRegistration:Secret` on tms-backend) |
+| `TmsBackend:AutoRegister` | | Set false to run fully standalone/offline |
+| `Grpc:AgentPort` | | gRPC listen port (default 6001, matches tms-backend's `Grpc:AgentPort`) |
+| `Auth:Mode` | | `None` (loginless) or `Jwt` (validate tms-backend JWTs) |
+| `Auth:Jwt:Issuer` | | Expected JWT issuer (must match tms-backend's `Jwt:Issuer`) |
+| `Auth:Jwt:Audience` | | Expected JWT audience (must match tms-backend's `Jwt:Audience`) |
+| `Auth:Jwt:JwksUrl` | | tms-backend's JWKS endpoint (public keys only) |
+| `Kestrel:Endpoints` | | HTTP (5239) and gRPC (6001) listen URLs |
+
+The Sunshine PIN on the stream page is **not** app auth — it's for pairing a Sunshine
+streaming session (separate concern, see `POST /api/stream/{id}/pair` when implemented).

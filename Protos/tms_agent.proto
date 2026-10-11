@@ -1,0 +1,118 @@
+syntax = "proto3";
+
+package tms;
+
+// The C# namespace differs from tms-backend on purpose: this is the server side, and keeping
+// the generated types in emulation_station.Grpc avoids collisions if both are ever referenced
+// together. The wire contract (package tms, service TmsAgent, method paths) is identical.
+option csharp_namespace = "emulation_station.Grpc";
+
+import "google/protobuf/empty.proto";
+
+// Agent service running on each remote game machine. TMS is always the caller; the machines
+// implement it. Games travel as JSON strings (the backend's GamePackage serialized) instead of
+// protobuf types so the two sides never need version-synced generated code.
+//
+// Method names are deliberately snake_case (see PLAN.md §6 naming note); note that the C#
+// generator keeps valid identifiers as-is, so the generated server methods are e.g.
+// ImportGameAsync rather than import_game.
+service TmsAgent {
+  // Cheap liveness probe for stale-machine detection.
+  rpc ping(google.protobuf.Empty) returns (google.protobuf.Empty);
+
+  // Import has upsert semantics on the machine: a same-ID import updates the package (S3 URL
+  // refresh included) and a same-URL re-import is a no-op without redownload. Underlying data
+  // is immutable per URL - content only changes under a new URL.
+  rpc import_game(ImportGameRequest) returns (ImportResponse);
+  rpc import_kiosk(ImportKioskRequest) returns (ImportResponse);
+
+  rpc delete_game(DeleteGameRequest) returns (DeleteResponse);
+  rpc delete_kiosk(DeleteKioskRequest) returns (DeleteResponse);
+
+  rpc list_meta_game(google.protobuf.Empty) returns (ListMetaGameResponse);
+  rpc list_meta_kiosk(google.protobuf.Empty) returns (ListMetaKioskResponse);
+}
+
+message Kiosk {
+  string id = 1; // string-only for now, expand later
+}
+
+message ImportGameRequest {
+  string game_json = 1;              // GamePackage as a JSON string, allowedRoles baked in
+  string package_url = 2;            // presigned S3-compatible URL; plain string
+  repeated string allowed_roles = 3; // values from tms_backend.Auth.AppRoles
+}
+
+message ImportKioskRequest {
+  Kiosk kiosk = 1;
+  string kiosk_url = 2; // presigned S3-compatible URL; plain string
+}
+
+enum ImportErrorCode {
+  IMPORT_OK = 0;
+  // Stale presigned URL or S3 unreachable from the machine; the machine is the only validity check.
+  IMPORT_URL_NOT_VALID = 1;
+}
+
+message ImportResponse {
+  ImportErrorCode code = 1;
+}
+
+message DeleteGameRequest {
+  string game_json = 1; // GamePackage as a JSON string; the machine matches by Id
+}
+
+message DeleteKioskRequest {
+  Kiosk kiosk = 1;
+}
+
+enum DeleteErrorCode {
+  DELETE_OK = 0;
+  DELETE_NOT_FOUND = 1;
+}
+
+message DeleteResponse {
+  DeleteErrorCode code = 1;
+}
+
+// State kinds are scoped to their state message so the value names stay short. The state
+// messages carry optional metadata (progress percentage today) and can grow fields later
+// without breaking older/newer peers as long as field numbers stay stable.
+message PackageState {
+  enum Kind {
+    DOWNLOADING = 0;
+    WAITING_FOR_DEPENDENCIES = 1;
+    READY = 2;
+  }
+
+  Kind kind = 1;
+  optional int32 progress_percent = 2; // 0-100 while DOWNLOADING
+}
+
+message KioskState {
+  enum Kind {
+    DOWNLOADING = 0;
+    READY = 1;
+  }
+
+  Kind kind = 1;
+  optional int32 progress_percent = 2; // 0-100 while DOWNLOADING
+}
+
+message MetaGameEntry {
+  string game_json = 1;
+  PackageState state = 2;
+}
+
+message MetaKioskEntry {
+  Kiosk kiosk = 1;
+  KioskState state = 2;
+}
+
+message ListMetaGameResponse {
+  repeated MetaGameEntry entries = 1;
+}
+
+message ListMetaKioskResponse {
+  repeated MetaKioskEntry entries = 1;
+}
