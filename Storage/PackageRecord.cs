@@ -29,8 +29,13 @@ public sealed record PackageRecord
     /// <summary>When the package was last updated (re-imported with a new URL).</summary>
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 
-    /// <summary>Local relative path (under DataDirectory/packages/) where content is stored.</summary>
-    public string ContentPath { get; init; } = string.Empty;
+    /// <summary>
+    /// Opaque, backend-defined reference to the content, produced by provisioning
+    /// (IPackageStore.ProvisionPackageAsync). The local backend uses the absolute path
+    /// under DataDirectory/packages/; remote backends use e.g. a VM/disk ID.
+    /// Empty until provisioned.
+    /// </summary>
+    public string ContentRef { get; init; } = string.Empty;
 }
 
 /// <summary>
@@ -51,6 +56,11 @@ public sealed record KioskRecord
 
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 
-    /// <summary>Local relative path (under DataDirectory/kiosks/) where content is stored.</summary>
-    public string ContentPath { get; init; } = string.Empty;
+    /// <summary>
+    /// Opaque, backend-defined reference to the content, produced by provisioning
+    /// (IPackageStore.ProvisionKioskAsync). The local backend uses the absolute path
+    /// under DataDirectory/kiosks/; remote backends use e.g. a VM/disk ID.
+    /// Empty until provisioned.
+    /// </summary>
+    public string ContentRef { get; init; } = string.Empty;
 }

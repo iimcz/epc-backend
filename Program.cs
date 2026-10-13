@@ -110,8 +110,8 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 var app = builder.Build();
 
 // ── Load persisted state ─────────────────────────────────────────────────
-// The file-based store must load before the gRPC service starts serving requests.
-var store = app.Services.GetRequiredService<LocalPackageStore>();
+// The package store must load before the gRPC service starts serving requests.
+var store = app.Services.GetRequiredService<IPackageStore>();
 await store.LoadAsync();
 
 // ── Middleware ───────────────────────────────────────────────────────────

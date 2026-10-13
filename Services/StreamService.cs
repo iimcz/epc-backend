@@ -80,11 +80,11 @@ public sealed class StreamService(ILogger<StreamService> logger)
             session.Status = StreamStatus.Running;
 
             // Placeholder: actual emulator launch goes here (Linux-only).
-            // The package content is at package.ContentPath (absolute, under the data directory).
+            // The package content is referenced by package.ContentRef (local backend: absolute path).
             logger.LogInformation(
-                "Emulator would launch for {GameId} with content at {Path}",
+                "Emulator would launch for {GameId} with content at {ContentRef}",
                 session.GameId,
-                package.ContentPath);
+                package.ContentRef);
 
             // Simulate a running session until stopped.
             while (_sessions.TryGetValue(session.GameId, out var current) && current.Status == StreamStatus.Running)

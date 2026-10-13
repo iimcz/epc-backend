@@ -12,8 +12,7 @@ namespace emulation_station.Services;
 /// recording the intent, and progress is reported via list_meta_game/list_meta_kiosk.
 /// </summary>
 public sealed class PackageManager(
-    LocalPackageStore store,
-    DownloadService downloadService,
+    IPackageStore store,
     ILogger<PackageManager> logger)
 {
     // Track in-flight downloads so we don't start the same download twice.
@@ -62,7 +61,7 @@ public sealed class PackageManager(
             ProgressPercent = 0,
             ImportedAt = existing?.ImportedAt ?? DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow,
-            ContentPath = store.GetPackageContentPath(id),
+            ContentRef = string.Empty, // set by provisioning once content is available
         };
 
         await store.UpsertPackageAsync(record, ct);
@@ -99,7 +98,7 @@ public sealed class PackageManager(
             ProgressPercent = 0,
             ImportedAt = existing?.ImportedAt ?? DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow,
-            ContentPath = store.GetKioskContentPath(kioskId),
+            ContentRef = string.Empty, // set by provisioning once content is available
         };
 
         await store.UpsertKioskAsync(record, ct);
@@ -139,7 +138,7 @@ public sealed class PackageManager(
                 _ = UpdateGameProgressAsync(record.Id, percent, ct);
             });
 
-            var success = await downloadService.DownloadPackageAsync(record, record.PackageUrl, progress, ct);
+            var contentRef = await store.ProvisionPackageAsync(record, progress, ct);
 
             var updated = store.GetPackage(record.Id);
             if (updated is null)
@@ -147,10 +146,10 @@ public sealed class PackageManager(
                 return; // deleted while downloading
             }
 
-            if (success)
+            if (contentRef is not null)
             {
                 await store.UpsertPackageAsync(
-                    updated with { State = PackageStateKind.Ready, ProgressPercent = null },
+                    updated with { State = PackageStateKind.Ready, ProgressPercent = null, ContentRef = contentRef },
                     ct);
                 logger.LogInformation("Package {Id} downloaded and ready", record.Id);
             }
@@ -190,7 +189,7 @@ public sealed class PackageManager(
                 _ = UpdateKioskProgressAsync(record.Id, percent, ct);
             });
 
-            var success = await downloadService.DownloadKioskAsync(record, record.KioskUrl, progress, ct);
+            var contentRef = await store.ProvisionKioskAsync(record, progress, ct);
 
             var updated = store.GetKiosk(record.Id);
             if (updated is null)
@@ -198,11 +197,13 @@ public sealed class PackageManager(
                 return;
             }
 
+            var success = contentRef is not null;
             await store.UpsertKioskAsync(
                 updated with
                 {
                     State = success ? KioskStateKind.Ready : KioskStateKind.Downloading,
                     ProgressPercent = success ? null : updated.ProgressPercent,
+                    ContentRef = contentRef ?? updated.ContentRef,
                 },
                 ct);
 

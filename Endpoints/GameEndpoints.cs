@@ -35,7 +35,7 @@ public static class GameEndpoints
 
     private static IResult ListGamesAsync(
         HttpContext httpContext,
-        LocalPackageStore store,
+        IPackageStore store,
         IOptions<AuthOptions> authOptions)
     {
         var packages = store.ListPackages();
@@ -54,7 +54,7 @@ public static class GameEndpoints
     private static IResult GetGameAsync(
         string id,
         HttpContext httpContext,
-        LocalPackageStore store,
+        IPackageStore store,
         IOptions<AuthOptions> authOptions)
     {
         var record = store.GetPackage(id);

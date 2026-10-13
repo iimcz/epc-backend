@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
@@ -7,10 +8,14 @@ using emulation_station.Options;
 namespace emulation_station.Storage;
 
 /// <summary>
-/// File-based persistence for game packages and kiosks. All state lives as JSON files under
+/// File-based persistence for game packages and kiosks — the local implementation of
+/// <see cref="IPackageStore"/>. All state lives as JSON files under
 /// <c>{DataDirectory}/packages/</c> and <c>{DataDirectory}/kiosks/</c>, with downloaded content
 /// alongside. An in-memory cache mirrors the on-disk state for fast reads; writes go through
 /// a lock to keep the cache and disk consistent.
+///
+/// Content provisioning downloads from the record's URL and extracts into the content
+/// directory; the returned content reference is the absolute content path.
 ///
 /// Layout:
 ///   {DataDirectory}/
@@ -22,7 +27,7 @@ namespace emulation_station.Storage;
 ///       {id}/              — downloaded kiosk content
 ///     station.json         — device ID and other station-level state
 /// </summary>
-public sealed class LocalPackageStore
+public sealed class LocalPackageStore : IPackageStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -36,9 +41,17 @@ public sealed class LocalPackageStore
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly ConcurrentDictionary<string, PackageRecord> _packages = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, KioskRecord> _kiosks = new(StringComparer.Ordinal);
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly ILogger<LocalPackageStore> _logger;
 
-    public LocalPackageStore(IOptions<StationOptions> options)
+    public LocalPackageStore(
+        IOptions<StationOptions> options,
+        IHttpClientFactory httpClientFactory,
+        ILogger<LocalPackageStore> logger)
     {
+        _httpClientFactory = httpClientFactory;
+        _logger = logger;
+
         var dataDir = Path.GetFullPath(options.Value.DataDirectory);
         DataDirectory = dataDir;
         _packagesDir = Path.Combine(dataDir, "packages");
@@ -184,7 +197,7 @@ public sealed class LocalPackageStore
     }
 
     /// <summary>Absolute path to a package's content directory.</summary>
-    public string GetPackageContentPath(string id) =>
+    private string GetPackageContentPath(string id) =>
         Path.Combine(_packagesDir, SanitizeId(id));
 
     // ── Kiosk CRUD ───────────────────────────────────────────────────────
@@ -242,8 +255,36 @@ public sealed class LocalPackageStore
     }
 
     /// <summary>Absolute path to a kiosk's content directory.</summary>
-    public string GetKioskContentPath(string id) =>
+    private string GetKioskContentPath(string id) =>
         Path.Combine(_kiosksDir, SanitizeId(id));
+
+    // ── Content provisioning (IPackageStore) ──────────────────────────────
+
+    /// <summary>
+    /// Downloads the package archive from the record's URL into the package's content
+    /// directory. Returns the absolute content path (the local backend's content
+    /// reference), or null if the URL is invalid or unreachable.
+    /// </summary>
+    public async Task<string?> ProvisionPackageAsync(
+        PackageRecord record,
+        IProgress<int>? progress = null,
+        CancellationToken ct = default)
+    {
+        var contentDir = GetPackageContentPath(record.Id);
+        var success = await DownloadAndExtractAsync(record.PackageUrl, contentDir, progress, ct);
+        return success ? contentDir : null;
+    }
+
+    /// <summary>Same as <see cref="ProvisionPackageAsync"/> for kiosks.</summary>
+    public async Task<string?> ProvisionKioskAsync(
+        KioskRecord record,
+        IProgress<int>? progress = null,
+        CancellationToken ct = default)
+    {
+        var contentDir = GetKioskContentPath(record.Id);
+        var success = await DownloadAndExtractAsync(record.KioskUrl, contentDir, progress, ct);
+        return success ? contentDir : null;
+    }
 
     // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -262,6 +303,124 @@ public sealed class LocalPackageStore
         var invalid = Path.GetInvalidFileNameChars();
         var chars = id.Select(c => invalid.Contains(c) ? '_' : c).ToArray();
         return new string(chars);
+    }
+
+    /// <summary>
+    /// Downloads <paramref name="url"/> and extracts it into <paramref name="targetDir"/>,
+    /// reporting progress 0-100. Atomic: content lands in a temp directory first, then
+    /// moves into place, so a partially-downloaded package never looks ready.
+    /// Returns false if the URL is invalid or unreachable.
+    /// </summary>
+    private async Task<bool> DownloadAndExtractAsync(
+        string url,
+        string targetDir,
+        IProgress<int>? progress,
+        CancellationToken ct)
+    {
+        // Stage into a sibling temp directory so a crash mid-download never leaves a
+        // half-extracted package that looks ready.
+        var tempDir = targetDir + ".download";
+        var tempFile = Path.Combine(Path.GetDirectoryName(targetDir)!, $".{Path.GetFileName(targetDir)}.tmp");
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(targetDir)!);
+
+            var client = _httpClientFactory.CreateClient();
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Download from {Url} failed with status {StatusCode}", url, response.StatusCode);
+                return false;
+            }
+
+            var totalBytes = response.Content.Headers.ContentLength ?? -1;
+            await using var source = await response.Content.ReadAsStreamAsync(ct);
+
+            var buffer = new byte[81920];
+            long downloaded = 0;
+            int read;
+            // The download handle must be closed before the extract/move step below:
+            // File.Create opens with FileShare.None, so reopening the temp file fails
+            // on Windows (Linux file locks are advisory, which is why only Windows
+            // sees this).
+            await using (var file = File.Create(tempFile))
+            {
+                while ((read = await source.ReadAsync(buffer, ct)) > 0)
+                {
+                    await file.WriteAsync(buffer.AsMemory(0, read), ct);
+                    downloaded += read;
+                    if (totalBytes > 0)
+                    {
+                        progress?.Report((int)(downloaded * 100 / totalBytes));
+                    }
+                }
+            }
+
+            progress?.Report(100);
+
+            // Extract if it's a zip archive; otherwise treat as a single file.
+            if (IsZipArchive(tempFile))
+            {
+                Directory.CreateDirectory(tempDir);
+                ZipFile.ExtractToDirectory(tempFile, tempDir, overwriteFiles: true);
+            }
+            else
+            {
+                Directory.CreateDirectory(tempDir);
+                File.Move(tempFile, Path.Combine(tempDir, Path.GetFileName(url) is { Length: > 0 } name ? name : "package.bin"));
+                tempFile = null!; // already moved
+            }
+
+            // Atomic swap: replace the target with the freshly downloaded content.
+            if (Directory.Exists(targetDir))
+            {
+                Directory.Delete(targetDir, recursive: true);
+            }
+            Directory.Move(tempDir, targetDir);
+
+            return true;
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "Download from {Url} failed: {Message}", url, ex.Message);
+            return false;
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Timeout or aborted - treat as URL not valid from this machine's perspective.
+            _logger.LogWarning("Download from {Url} timed out or was aborted", url);
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Unexpected error downloading from {Url}", url);
+            return false;
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { /* best effort */ }
+            }
+            if (tempFile is not null && File.Exists(tempFile))
+            {
+                try { File.Delete(tempFile); } catch { /* best effort */ }
+            }
+        }
+    }
+
+    private static bool IsZipArchive(string path)
+    {
+        // ZIP magic number: PK\x03\x04 (or PK\x05\x06 for empty archives).
+        Span<byte> header = stackalloc byte[4];
+        using var fs = File.OpenRead(path);
+        if (fs.Read(header) < 4)
+        {
+            return false;
+        }
+        return header[0] == 'P' && header[1] == 'K';
     }
 
     private static string NormalizeDeviceId(string deviceId) =>

@@ -61,12 +61,12 @@ sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relat
   - `UserAccess.cs` — role extraction from ClaimsPrincipal + per-game access checks
 - `Grpc/TmsAgentService.cs` — gRPC server implementing the TmsAgent service (no auth)
 - `Storage/` — file-based persistence:
-  - `LocalPackageStore.cs` — JSON-file store for packages, kiosks, station state
+  - `IPackageStore.cs` — file-management seam: record persistence + content provisioning
+  - `LocalPackageStore.cs` — local `IPackageStore`: JSON-file store + download/extract provisioning
   - `PackageRecord.cs` / `KioskRecord.cs` — persisted record types
   - `PackageStateKind.cs` — state enums (mirror the proto enums)
 - `Services/` — business logic:
   - `PackageManager.cs` — import/delete orchestration (upsert semantics per TMS_AGENT.md)
-  - `DownloadService.cs` — downloads packages from presigned URLs, extracts archives
   - `RegistrationService.cs` — registers with tms-backend, retries until success
   - `StreamService.cs` — manages emulator sessions (Linux-only)
   - `JwksCacheService.cs` — fetches/caches/refreshes the JWKS public keys from tms-backend

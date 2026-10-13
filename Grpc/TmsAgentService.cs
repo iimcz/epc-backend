@@ -13,11 +13,11 @@ namespace emulation_station.Grpc;
 /// keeps valid identifiers as-is, so the generated base class methods are e.g. import_game
 /// (not ImportGame).
 ///
-/// State is read from <see cref="LocalPackageStore"/> so list_meta_* reflects what's on disk,
+/// State is read from <see cref="IPackageStore"/> so list_meta_* reflects what's on disk,
 /// including packages downloaded before a restart.
 /// </summary>
 public sealed class TmsAgentService(
-    LocalPackageStore store,
+    IPackageStore store,
     PackageManager packageManager,
     ILogger<TmsAgentService> logger) : TmsAgent.TmsAgentBase
 {

@@ -17,6 +17,7 @@ public static class ServiceCollectionExtensions
             .ValidateDataAnnotations();
 
         services.AddSingleton<Storage.LocalPackageStore>();
+        services.AddSingleton<Storage.IPackageStore>(sp => sp.GetRequiredService<Storage.LocalPackageStore>());
         return services;
     }
 
@@ -52,12 +53,12 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers the package management and download services.
+    /// Registers the package management services. Content download/extract lives in the
+    /// local package store (IPackageStore.ProvisionPackageAsync).
     /// </summary>
     public static IServiceCollection AddPackageServices(this IServiceCollection services)
     {
         services.AddHttpClient();
-        services.AddSingleton<Services.DownloadService>();
         services.AddSingleton<Services.PackageManager>();
         services.AddSingleton<Services.StreamService>();
         return services;
