@@ -37,10 +37,11 @@ if (authOptions.Mode == AuthMode.Jwt && authOptions.Jwt is null)
 }
 
 // ── Core services ────────────────────────────────────────────────────────
-builder.Services.AddLocalStorage(builder.Configuration);
+builder.Services.AddStationBackend(builder.Configuration);
 builder.Services.AddPackageServices();
 builder.Services.AddGrpcAgentServer(builder.Configuration);
 builder.Services.AddTmsRegistration(builder.Configuration);
+builder.Services.AddHostedService<SessionExpiryService>();
 
 // ── Authentication (conditional on mode) ─────────────────────────────────
 // None mode: no auth middleware, all endpoints anonymous, all games visible.
@@ -110,9 +111,12 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 var app = builder.Build();
 
 // ── Load persisted state ─────────────────────────────────────────────────
-// The package store must load before the gRPC service starts serving requests.
+// The package store must load before the gRPC service starts serving requests,
+// and the emulation backend initializes after it (it may re-sync sessions).
 var store = app.Services.GetRequiredService<IPackageStore>();
 await store.LoadAsync();
+var emulation = app.Services.GetRequiredService<IEmulationBackend>();
+await emulation.InitializeAsync();
 
 // ── Middleware ───────────────────────────────────────────────────────────
 app.UseExceptionHandler();

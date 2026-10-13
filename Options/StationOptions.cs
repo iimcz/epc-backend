@@ -20,4 +20,18 @@ public sealed class StationOptions
     /// machine name and persisted.
     /// </summary>
     public string DeviceId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Selects the station backend pair (package store + emulation backend):
+    /// "Local" (default) or "Ovirt" (future). Registered by AddStationBackend.
+    /// </summary>
+    public string Backend { get; set; } = "Local";
+
+    /// <summary>
+    /// How long a stream session may go without a client ping before the station stops
+    /// it — prevents orphaned VMs/processes when a browser tab is closed or the network
+    /// drops. 0 disables expiry. Default 300 (5 minutes).
+    /// </summary>
+    [Range(0, int.MaxValue)]
+    public int SessionIdleTimeoutSeconds { get; set; } = 300;
 }

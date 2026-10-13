@@ -5,19 +5,36 @@ namespace emulation_station.Extensions;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers the local file-based package store and loads persisted state from disk.
-    /// The data directory is created if it doesn't exist.
+    /// Registers the station backend pair selected by Station:Backend: the package store
+    /// (file management) and the emulation backend. "Local" (default) runs everything on
+    /// this machine; an unknown value fails fast at startup.
     /// </summary>
-    public static IServiceCollection AddLocalStorage(
+    public static IServiceCollection AddStationBackend(
         this IServiceCollection services,
         IConfiguration configuration)
     {
-        services.AddOptionsWithValidateOnStart<StationOptions>()
-            .Bind(configuration.GetSection(StationOptions.SectionName))
+        services.AddOptionsWithValidateOnStart<LocalEmulationOptions>()
+            .Bind(configuration.GetSection(LocalEmulationOptions.SectionName))
             .ValidateDataAnnotations();
 
-        services.AddSingleton<Storage.LocalPackageStore>();
-        services.AddSingleton<Storage.IPackageStore>(sp => sp.GetRequiredService<Storage.LocalPackageStore>());
+        var backend = configuration.GetSection(StationOptions.SectionName).Get<StationOptions>()?.Backend
+            ?? "Local";
+
+        switch (backend.Trim().ToLowerInvariant())
+        {
+            case "local":
+                services.AddHttpClient();
+                services.AddSingleton<Storage.LocalPackageStore>();
+                services.AddSingleton<Storage.IPackageStore>(sp => sp.GetRequiredService<Storage.LocalPackageStore>());
+                services.AddSingleton<Services.LocalEmulationBackend>();
+                services.AddSingleton<Services.IEmulationBackend>(sp => sp.GetRequiredService<Services.LocalEmulationBackend>());
+                break;
+            // case "ovirt": … Phase 4 (PLAN.md)
+            default:
+                throw new InvalidOperationException(
+                    $"Unknown {StationOptions.SectionName}:{nameof(StationOptions.Backend)} value '{backend}'. Expected \"Local\".");
+        }
+
         return services;
     }
 
@@ -53,14 +70,11 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers the package management services. Content download/extract lives in the
-    /// local package store (IPackageStore.ProvisionPackageAsync).
+    /// Registers the core, backend-agnostic package management services.
     /// </summary>
     public static IServiceCollection AddPackageServices(this IServiceCollection services)
     {
-        services.AddHttpClient();
         services.AddSingleton<Services.PackageManager>();
-        services.AddSingleton<Services.StreamService>();
         return services;
     }
 }

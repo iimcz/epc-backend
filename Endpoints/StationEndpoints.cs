@@ -41,7 +41,7 @@ public static class StationEndpoints
     private static async Task<IResult> InfoAsync(
         HttpContext httpContext,
         LocalPackageStore store,
-        StreamService streamService,
+        IEmulationBackend backend,
         IOptions<StationOptions> stationOptions,
         IOptions<AuthOptions> authOptions,
         CancellationToken ct)
@@ -58,7 +58,7 @@ public static class StationEndpoints
             DataDirectory: store.DataDirectory,
             PackageCount: store.ListPackages().Count,
             KioskCount: store.ListKiosks().Count,
-            EmulationSupported: streamService.IsEmulationSupported,
+            EmulationSupported: backend.IsSupported,
             OsDescription: System.Runtime.InteropServices.RuntimeInformation.OSDescription,
             AuthMode: authOptions.Value.Mode.ToString(),
             UserRoles: userRoles));

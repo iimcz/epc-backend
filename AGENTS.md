@@ -67,16 +67,20 @@ sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relat
   - `PackageStateKind.cs` — state enums (mirror the proto enums)
 - `Services/` — business logic:
   - `PackageManager.cs` — import/delete orchestration (upsert semantics per TMS_AGENT.md)
+  - `IEmulationBackend.cs` — emulation seam: session lifecycle, stream outputs, session commands
+  - `LocalEmulationBackend.cs` — local `IEmulationBackend`: emulator processes on this machine (Linux-only)
+  - `StreamSession.cs` — session/stream-output model shared by the backend and the API
+  - `SessionExpiryService.cs` — stops sessions whose client-ping lease expired
   - `RegistrationService.cs` — registers with tms-backend, retries until success
-  - `StreamService.cs` — manages emulator sessions (Linux-only)
   - `JwksCacheService.cs` — fetches/caches/refreshes the JWKS public keys from tms-backend
 - `Endpoints/` — HTTP API for the UI:
   - `GameEndpoints.cs` — `GET /api/games`, `GET /api/games/{id}` (role-filtered in JWT mode)
-  - `StreamEndpoints.cs` — `GET/POST /api/stream/{id}[/start|/stop]` (role-checked in JWT mode)
+  - `StreamEndpoints.cs` — `POST/GET /api/stream[?gameId=]`, `GET /api/stream/{sessionId}`, `POST /api/stream/{sessionId}/stop|/command|/ping` (role-checked in JWT mode)
   - `StationEndpoints.cs` — `GET /api/station/health` (anonymous), `GET /api/station/info`
   - `AuthEndpoints.cs` — `GET /api/auth/me` (introspection: auth mode + user roles)
 - `Options/` — validated options classes:
-  - `StationOptions.cs` — data directory, device ID
+  - `StationOptions.cs` — data directory, device ID, backend selection, session idle timeout
+  - `LocalEmulationOptions.cs` — local backend: stream host (external IP/domain), stream ports
   - `TmsBackendOptions.cs` — registration config
   - `GrpcServerOptions.cs` — gRPC port
   - `AuthOptions.cs` — auth mode (`None`/`Jwt`) + JWT validation settings
@@ -173,8 +177,8 @@ State kinds: `DOWNLOADING`, `WAITING_FOR_DEPENDENCIES`, `READY` (games);
 
 - **Target: Linux.** The actual emulation (launching emulators) is Linux-only.
 - **Development: Windows is fine.** The HTTP API, gRPC server, file storage, JWT auth,
-  and registration all work on Windows. Only `StreamService` emulator launching is gated
-  behind `OperatingSystem.IsLinux()`.
+  and registration all work on Windows. Only the local emulation backend's process
+  launching is gated behind `OperatingSystem.IsLinux()` (`IEmulationBackend.IsSupported`).
 - **Self-contained publish** bundles the .NET runtime — no `dotnet` install needed on
   the target machine.
 - **Distribution:** install to `/opt/emulation-station` (primary), AppImage/Flatpak later.
@@ -188,6 +192,10 @@ Key settings in `appsettings.json`:
 |---------|-----|---------|
 | `Station:DataDirectory` | | Where all state lives (default `./data`) |
 | `Station:DeviceId` | | Machine ID for registration (auto-derived if empty) |
+| `Station:Backend` | | Station backend pair: `Local` (default), `Ovirt` (future) |
+| `Station:SessionIdleTimeoutSeconds` | | Stop stream sessions with no client ping after N seconds (default 300, 0 = off) |
+| `LocalEmulation:StreamHost` | | External IP/domain used in stream `ConnectionInfo` (never localhost) |
+| `LocalEmulation:RdpHostPort` / `SunshineHostPort` / `SunshineApiPort` | | Host-forwarded stream ports for the local backend |
 | `TmsBackend:BaseUrl` | | tms-backend URL to register with |
 | `TmsBackend:RegistrationSecret` | | Shared secret (matches `PcRegistration:Secret` on tms-backend) |
 | `TmsBackend:AutoRegister` | | Set false to run fully standalone/offline |
@@ -199,4 +207,6 @@ Key settings in `appsettings.json`:
 | `Kestrel:Endpoints` | | HTTP (5239) and gRPC (6001) listen URLs |
 
 The Sunshine PIN on the stream page is **not** app auth — it's for pairing a Sunshine
-streaming session (separate concern, see `POST /api/stream/{id}/pair` when implemented).
+streaming session: the client sends `{ "type": "pair", "pin": "..." }` to
+`POST /api/stream/{sessionId}/command`, and the backend forwards it to the Sunshine
+instance inside the running session.
