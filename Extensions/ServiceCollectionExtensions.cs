@@ -23,9 +23,15 @@ public static class ServiceCollectionExtensions
         switch (backend.Trim().ToLowerInvariant())
         {
             case "local":
+                services.AddOptionsWithValidateOnStart<QemuOptions>()
+                    .Bind(configuration.GetSection(QemuOptions.SectionName))
+                    .ValidateDataAnnotations();
                 services.AddHttpClient();
                 services.AddSingleton<Storage.LocalPackageStore>();
                 services.AddSingleton<Storage.IPackageStore>(sp => sp.GetRequiredService<Storage.LocalPackageStore>());
+                services.AddSingleton<Services.Qemu.QemuLauncher>();
+                services.AddSingleton<Services.Qemu.QemuImageService>();
+                services.AddSingleton<Services.Qemu.HostPortPool>();
                 services.AddSingleton<Services.LocalEmulationBackend>();
                 services.AddSingleton<Services.IEmulationBackend>(sp => sp.GetRequiredService<Services.LocalEmulationBackend>());
                 break;

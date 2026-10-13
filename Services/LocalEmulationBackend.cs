@@ -2,63 +2,146 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using emulation_station.Options;
+using emulation_station.Services.Qemu;
 using emulation_station.Storage;
 
 namespace emulation_station.Services;
 
 /// <summary>
-/// Local emulation backend: runs the emulator as a process on this machine (Linux-only;
-/// <see cref="IsSupported"/> gates on the OS). Sessions are tracked in memory, keyed by
-/// session id — a game may have several concurrent sessions. The actual emulator launch
-/// is the Linux-only integration point (filled in Phase 3); for now a session is marked
-/// running until stopped.
+/// Local emulation backend: runs each session as a QEMU process on this machine
+/// (Linux-only; <see cref="IsSupported"/> gates on the OS). A session mounts the game
+/// package's qcow2 disk (drive id "game") and a kiosk's qcow2 disk (drive id "kiosk")
+/// through per-session overlays — the shared base images stay read-only, so any number of
+/// concurrent sessions can run, even of the same game. Each session also gets its own
+/// host-forwarded ports (RDP/Sunshine/Sunshine API) allocated from the host port pool.
+/// Sessions are tracked in memory, keyed by session id.
 /// </summary>
 public sealed class LocalEmulationBackend(
     IOptions<LocalEmulationOptions> options,
-    ILogger<LocalEmulationBackend> logger) : IEmulationBackend
+    IOptions<QemuOptions> qemuOptions,
+    IOptions<StationOptions> stationOptions,
+    IPackageStore packageStore,
+    QemuLauncher qemuLauncher,
+    QemuImageService imageService,
+    HostPortPool portPool,
+    ILogger<LocalEmulationBackend> logger) : IEmulationBackend, IDisposable
 {
-    private readonly ConcurrentDictionary<string, StreamSession> _sessions = new(StringComparer.Ordinal);
+    /// <summary>Drive id under which the game disk is attached.</summary>
+    public const string GameDriveId = "game";
+
+    /// <summary>Drive id under which the kiosk disk is attached.</summary>
+    public const string KioskDriveId = "kiosk";
+
+    // Well-known guest ports — the images run RDP/Sunshine on these; the host side of each
+    // forward is per-session, allocated from the host port pool.
+    private const int GuestRdpPort = 3389;
+    private const int GuestSunshinePort = 47989;
+    private const int GuestSunshineApiPort = 47984;
+
+    /// <summary>Index into the per-session port allocation for each forward (one pool serves all).</summary>
+    private const int RdpPortIndex = 0;
+    private const int SunshinePortIndex = 1;
+    private const int SunshineApiPortIndex = 2;
+    private const int PortsPerSession = 3;
+
+    private sealed record ActiveSession(
+        StreamSession Session,
+        QemuProcess Process,
+        IReadOnlyList<int> Ports,
+        string SessionDirectory);
+
+    private readonly ConcurrentDictionary<string, ActiveSession> _sessions = new(StringComparer.Ordinal);
+
+    /// <summary>Per-session working directory (ephemeral disk overlays) under the data directory.</summary>
+    private string SessionsDirectory =>
+        Path.Combine(Path.GetFullPath(stationOptions.Value.DataDirectory), "sessions");
 
     public bool IsSupported => OperatingSystem.IsLinux();
 
-    public Task InitializeAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task InitializeAsync(CancellationToken ct = default)
+    {
+        // Sessions and their QEMU processes don't survive a restart, so per-session overlays
+        // are meaningless afterwards — sweep orphans left behind by a crash. (Once overlays
+        // are persisted for save management, this sweep must keep the saved ones instead.)
+        try
+        {
+            var dir = SessionsDirectory;
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+                logger.LogInformation("Removed orphaned session overlays from {SessionsDirectory}", dir);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to sweep orphaned session overlays in {SessionsDirectory}", SessionsDirectory);
+        }
 
-    public Task<StreamSession?> StartSessionAsync(string gameId, PackageRecord package, CancellationToken ct = default)
+        return Task.CompletedTask;
+    }
+
+    public async Task<StreamSession?> StartSessionAsync(string gameId, PackageRecord package, CancellationToken ct = default)
     {
         if (!IsSupported)
         {
             logger.LogWarning("Emulation is only supported on Linux (current: {Os})", Environment.OSVersion);
-            return Task.FromResult<StreamSession?>(null);
+            return null;
         }
 
         if (package.State != PackageStateKind.Ready)
         {
             logger.LogWarning("Cannot start session for {GameId}: package state is {State}", gameId, package.State);
-            return Task.FromResult<StreamSession?>(null);
+            return null;
         }
 
         var opts = options.Value;
-        var outputs = new List<StreamOutput>
+        var qemuOpts = qemuOptions.Value;
+
+        var gameBase = ResolveDiskImage(package.ContentRef, qemuOpts.GameDiskFileName);
+        if (gameBase is null)
         {
-            new(
-                Id: "rdp",
-                DisplayName: "RDP",
-                ConnectionInfo: new Dictionary<string, string>
-                {
-                    ["host"] = opts.StreamHost,
-                    ["port"] = opts.RdpHostPort.ToString(),
-                },
-                RequiresPinPairing: false),
-            new(
-                Id: "sunshine",
-                DisplayName: "Sunshine (Moonlight)",
-                ConnectionInfo: new Dictionary<string, string>
-                {
-                    ["host"] = opts.StreamHost,
-                    ["port"] = opts.SunshineHostPort.ToString(),
-                },
-                RequiresPinPairing: true),
-        };
+            logger.LogWarning(
+                "Cannot start session for {GameId}: no qcow2 disk image in package content '{ContentRef}' (expected '{DiskFileName}' or a single *.qcow2)",
+                gameId,
+                package.ContentRef,
+                qemuOpts.GameDiskFileName);
+            return null;
+        }
+
+        var kiosk = ResolveKiosk(qemuOpts.KioskId);
+        if (kiosk is null || kiosk.State != KioskStateKind.Ready)
+        {
+            logger.LogWarning(
+                "Cannot start session for {GameId}: no ready kiosk to mount ({Section}:KioskId = '{KioskId}')",
+                gameId,
+                QemuOptions.SectionName,
+                qemuOpts.KioskId);
+            return null;
+        }
+
+        var kioskBase = ResolveDiskImage(kiosk.ContentRef, qemuOpts.KioskDiskFileName);
+        if (kioskBase is null)
+        {
+            logger.LogWarning(
+                "Cannot start session for {GameId}: no qcow2 disk image in kiosk content '{ContentRef}' (expected '{DiskFileName}' or a single *.qcow2)",
+                gameId,
+                kiosk.ContentRef,
+                qemuOpts.KioskDiskFileName);
+            return null;
+        }
+
+        // This session's host ports for the RDP/Sunshine/Sunshine-API forwards — one pool
+        // serves all of them (and anything added later), so concurrent sessions never collide.
+        IReadOnlyList<int> ports;
+        try
+        {
+            ports = portPool.Allocate(PortsPerSession);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Cannot start session for {GameId}: no free host ports", gameId);
+            return null;
+        }
 
         var session = new StreamSession
         {
@@ -68,27 +151,119 @@ public sealed class LocalEmulationBackend(
             StartedAt = DateTimeOffset.UtcNow,
             LastSeenAt = DateTimeOffset.UtcNow,
             Status = StreamStatus.Starting,
-            Outputs = outputs,
+            Outputs =
+            [
+                new(
+                    Id: "rdp",
+                    DisplayName: "RDP",
+                    ConnectionInfo: new Dictionary<string, string>
+                    {
+                        ["host"] = opts.StreamHost,
+                        ["port"] = ports[RdpPortIndex].ToString(),
+                    },
+                    RequiresPinPairing: false),
+                new(
+                    Id: "sunshine",
+                    DisplayName: "Sunshine (Moonlight)",
+                    ConnectionInfo: new Dictionary<string, string>
+                    {
+                        ["host"] = opts.StreamHost,
+                        ["port"] = ports[SunshinePortIndex].ToString(),
+                    },
+                    RequiresPinPairing: true),
+            ],
         };
 
-        _sessions[session.Id] = session;
+        // Per-session disk overlays over the shared base images. The bases stay read-only
+        // (QEMU opens them through the backing chain), so concurrent sessions — even of the
+        // same game — never contend for a qcow2 write lock.
+        //
+        // The overlays are ephemeral: they're deleted when the session stops, which discards
+        // guest writes. A future save-management step can instead persist the overlay and
+        // re-mount it when the player resumes — an overlay is much smaller than the base.
+        var sessionDir = Path.Combine(SessionsDirectory, session.Id);
+        try
+        {
+            Directory.CreateDirectory(sessionDir);
+            await imageService.CreateOverlayAsync(gameBase, Path.Combine(sessionDir, "game.qcow2"), ct);
+            await imageService.CreateOverlayAsync(kioskBase, Path.Combine(sessionDir, "kiosk.qcow2"), ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to create disk overlays for session {SessionId} ({GameId})", session.Id, gameId);
+            portPool.Release(ports);
+            TryDeleteSessionDirectory(sessionDir);
+            return null;
+        }
 
-        // TODO: Actually launch the emulator process. This is the Linux-only emulation
-        // integration point (Phase 3). For now we just mark it as running.
-        _ = RunEmulatorAsync(session, package);
+        var config = QemuInstanceConfig.FromOptions(qemuOpts)
+            .WithName($"tms-{session.Id}")
+            .WithDrive(GameDriveId, Path.Combine(sessionDir, "game.qcow2"))
+            .WithDrive(KioskDriveId, Path.Combine(sessionDir, "kiosk.qcow2"))
+            .WithUserNetwork(new Dictionary<int, int>
+            {
+                [ports[RdpPortIndex]] = GuestRdpPort,
+                [ports[SunshinePortIndex]] = GuestSunshinePort,
+                [ports[SunshineApiPortIndex]] = GuestSunshineApiPort,
+            });
 
-        return Task.FromResult<StreamSession?>(session);
+        foreach (var device in qemuOpts.PciPassthroughDevices)
+        {
+            config.WithPciPassthrough(device);
+        }
+
+        if (!string.IsNullOrWhiteSpace(qemuOpts.ExtraArgsFile))
+        {
+            config.WithExtraArgsFile(qemuOpts.ExtraArgsFile);
+        }
+
+        QemuProcess process;
+        try
+        {
+            process = qemuLauncher.Start(config);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to launch QEMU for session {SessionId} ({GameId})", session.Id, gameId);
+            portPool.Release(ports);
+            TryDeleteSessionDirectory(sessionDir);
+            return null;
+        }
+
+        var active = new ActiveSession(session, process, ports, sessionDir);
+        _sessions[session.Id] = active;
+        process.Exited += (_, _) => OnProcessExited(session.Id);
+
+        if (process.HasExited)
+        {
+            // Exited before the handler was attached (e.g. bad arguments).
+            OnProcessExited(session.Id);
+        }
+        else
+        {
+            session.Status = StreamStatus.Running;
+            logger.LogInformation(
+                "Session {SessionId} for {GameId}: QEMU running (pid {Pid}, ports {Ports}, session dir {SessionDir})",
+                session.Id,
+                gameId,
+                process.ProcessId,
+                string.Join(", ", ports),
+                sessionDir);
+        }
+
+        return session;
     }
 
     public Task<bool> StopSessionAsync(string sessionId, CancellationToken ct = default)
     {
-        if (!_sessions.TryRemove(sessionId, out var session))
+        if (!_sessions.TryRemove(sessionId, out var active))
         {
             return Task.FromResult(false);
         }
 
-        session.Status = StreamStatus.Stopped;
-        logger.LogInformation("Session {SessionId} for {GameId} stopped", sessionId, session.GameId);
+        active.Session.Status = StreamStatus.Stopped;
+        CleanupSessionResources(active);
+        logger.LogInformation("Session {SessionId} for {GameId} stopped", sessionId, active.Session.GameId);
         return Task.FromResult(true);
     }
 
@@ -99,43 +274,147 @@ public sealed class LocalEmulationBackend(
             return Task.FromResult<string?>(null);
         }
 
-        // No commands are implemented yet (pair forwarding lands in Phase 3 with the
-        // Sunshine API credentials). Unknown commands get a synthesized error object.
+        // No commands are implemented yet (pair forwarding needs the Sunshine API
+        // credentials and a booted image). Unknown commands get a synthesized error object.
         logger.LogWarning("Unknown session command for {SessionId}: {Command}", sessionId, command);
         return Task.FromResult<string?>(
             """{"error":{"code":"unknown_command","message":"This backend does not implement the command."}}""");
     }
 
     public StreamSession? GetSession(string sessionId) =>
-        _sessions.TryGetValue(sessionId, out var session) ? session : null;
+        _sessions.TryGetValue(sessionId, out var active) ? active.Session : null;
 
     public IReadOnlyList<StreamSession> ListSessions() =>
-        _sessions.Values.OrderByDescending(s => s.StartedAt).ToList();
+        _sessions.Values.Select(a => a.Session).OrderByDescending(s => s.StartedAt).ToList();
 
-    private async Task RunEmulatorAsync(StreamSession session, PackageRecord package)
+    /// <summary>Kills all session processes and removes their ephemeral overlays — the station is shutting down.</summary>
+    public void Dispose()
+    {
+        foreach (var (sessionId, active) in _sessions)
+        {
+            try
+            {
+                CleanupSessionResources(active);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to clean up session {SessionId} during shutdown", sessionId);
+            }
+        }
+
+        _sessions.Clear();
+    }
+
+    /// <summary>
+    /// QEMU exited on its own (crash, bad arguments, guest shutdown). A session stopped via
+    /// <see cref="StopSessionAsync"/> is already removed and cleaned up there.
+    /// </summary>
+    private void OnProcessExited(string sessionId)
     {
         try
         {
-            session.Status = StreamStatus.Running;
-
-            // Placeholder: actual emulator launch goes here (Linux-only).
-            // The package content is referenced by package.ContentRef (local backend: absolute path).
-            logger.LogInformation(
-                "Emulator would launch for {GameId} with content at {ContentRef}",
-                session.GameId,
-                package.ContentRef);
-
-            // Simulate a running session until stopped.
-            while (_sessions.TryGetValue(session.Id, out var current) && current.Status == StreamStatus.Running)
+            if (!_sessions.TryGetValue(sessionId, out var active))
             {
-                await Task.Delay(TimeSpan.FromSeconds(5));
+                return;
+            }
+
+            if (active.Session.Status is StreamStatus.Stopped or StreamStatus.Failed)
+            {
+                return; // Already handled (the exit event can race the direct call at startup).
+            }
+
+            var exitCode = active.Process.ExitCode;
+            active.Session.Status = exitCode == 0 ? StreamStatus.Stopped : StreamStatus.Failed;
+            // The VM is gone — release its ports and overlays right away. The session record
+            // stays visible with its terminal status until it's stopped or expires.
+            CleanupSessionResources(active);
+            logger.LogWarning(
+                "QEMU for session {SessionId} ({GameId}) exited on its own with code {ExitCode}; session marked {Status}",
+                sessionId,
+                active.Session.GameId,
+                exitCode,
+                active.Session.Status);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Error handling QEMU exit for session {SessionId}", sessionId);
+        }
+    }
+
+    /// <summary>
+    /// Releases a session's host ports and deletes its (ephemeral) overlay directory.
+    /// Best-effort and idempotent — safe to call from the stop, crash and shutdown paths.
+    /// </summary>
+    private void CleanupSessionResources(ActiveSession active)
+    {
+        try
+        {
+            // Disposing kills the process if it is still running, then reaps it.
+            active.Process.Dispose();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to kill QEMU for session {SessionId}", active.Session.Id);
+        }
+
+        portPool.Release(active.Ports);
+        TryDeleteSessionDirectory(active.SessionDirectory);
+    }
+
+    private void TryDeleteSessionDirectory(string sessionDir)
+    {
+        try
+        {
+            if (Directory.Exists(sessionDir))
+            {
+                Directory.Delete(sessionDir, recursive: true);
             }
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Emulator session {SessionId} for {GameId} failed", session.Id, session.GameId);
-            session.Status = StreamStatus.Failed;
+            logger.LogWarning(ex, "Failed to delete session directory {SessionDirectory}", sessionDir);
         }
+    }
+
+    /// <summary>
+    /// Resolves the qcow2 base image inside a content directory: the configured file name
+    /// if present, otherwise the directory's single *.qcow2 file. Null when none matches.
+    /// </summary>
+    private static string? ResolveDiskImage(string contentRef, string diskFileName)
+    {
+        if (string.IsNullOrWhiteSpace(contentRef) || !Directory.Exists(contentRef))
+        {
+            return null;
+        }
+
+        var configured = Path.Combine(contentRef, diskFileName);
+        if (File.Exists(configured))
+        {
+            return configured;
+        }
+
+        var candidates = Directory.EnumerateFiles(contentRef, "*.qcow2")
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToList();
+        return candidates.Count == 1 ? candidates[0] : null;
+    }
+
+    /// <summary>
+    /// The kiosk to mount: the configured id when set, otherwise the first ready kiosk
+    /// (ordered by id for determinism).
+    /// </summary>
+    private KioskRecord? ResolveKiosk(string kioskId)
+    {
+        var kiosks = packageStore.ListKiosks();
+        if (!string.IsNullOrWhiteSpace(kioskId))
+        {
+            return kiosks.FirstOrDefault(k => string.Equals(k.Id, kioskId.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        return kiosks
+            .Where(k => k.State == KioskStateKind.Ready)
+            .OrderBy(k => k.Id, StringComparer.Ordinal)
+            .FirstOrDefault();
     }
 
     private static string? TryGetName(string gameJson)

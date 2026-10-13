@@ -68,7 +68,11 @@ sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relat
 - `Services/` — business logic:
   - `PackageManager.cs` — import/delete orchestration (upsert semantics per TMS_AGENT.md)
   - `IEmulationBackend.cs` — emulation seam: session lifecycle, stream outputs, session commands
-  - `LocalEmulationBackend.cs` — local `IEmulationBackend`: emulator processes on this machine (Linux-only)
+  - `LocalEmulationBackend.cs` — local `IEmulationBackend`: launches one QEMU process per session (Linux-only)
+  - `Qemu/` — the QEMU building block used by the local backend:
+    - `QemuInstanceConfig.cs` — per-session VM config (fluent: drives, networking, PCI passthrough, resources, extra args) rendered to a command line
+    - `QemuLauncher.cs` — starts the QEMU process and captures its stdout/stderr to the log
+    - `QemuProcess.cs` — process wrapper: pid, exit event, kill/dispose
   - `StreamSession.cs` — session/stream-output model shared by the backend and the API
   - `SessionExpiryService.cs` — stops sessions whose client-ping lease expired
   - `RegistrationService.cs` — registers with tms-backend, retries until success
@@ -81,6 +85,7 @@ sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relat
 - `Options/` — validated options classes:
   - `StationOptions.cs` — data directory, device ID, backend selection, session idle timeout
   - `LocalEmulationOptions.cs` — local backend: stream host (external IP/domain), stream ports
+  - `QemuOptions.cs` — local backend: QEMU defaults for session VMs (bound to `LocalEmulation:Qemu`)
   - `TmsBackendOptions.cs` — registration config
   - `GrpcServerOptions.cs` — gRPC port
   - `AuthOptions.cs` — auth mode (`None`/`Jwt`) + JWT validation settings
@@ -97,6 +102,9 @@ sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relat
   kiosks/
     {id}.json             — KioskRecord metadata
     {id}/                 — downloaded kiosk content (extracted)
+  sessions/
+    {sessionId}/          — ephemeral per-session qcow2 overlays (game.qcow2, kiosk.qcow2);
+                            deleted when the session stops (swept at startup)
 ```
 
 Everything the station needs lives under this one folder — the installation is fully
@@ -179,6 +187,16 @@ State kinds: `DOWNLOADING`, `WAITING_FOR_DEPENDENCIES`, `READY` (games);
 - **Development: Windows is fine.** The HTTP API, gRPC server, file storage, JWT auth,
   and registration all work on Windows. Only the local emulation backend's process
   launching is gated behind `OperatingSystem.IsLinux()` (`IEmulationBackend.IsSupported`).
+- **Emulation backend** starts one QEMU process per stream session: the game package's
+  qcow2 disk (drive id `game`) and a kiosk's qcow2 disk (drive id `kiosk`), each mounted
+  through a per-session overlay so the shared base images stay read-only and concurrent
+  sessions never collide. Each session gets its own host-forwarded ports (RDP/Sunshine/
+  Sunshine API) allocated from `LocalEmulation:Qemu:PortRangeStart/End`, reported in the
+  session's `ConnectionInfo`. Requires `qemu-system-x86_64` + `qemu-img` on PATH and the
+  station user in the `kvm` group (`/dev/kvm` is `root:kvm`); set
+  `LocalEmulation:Qemu:Accelerator=tcg` to run without KVM. WSL2 works (nested
+  virtualization). Process exit maps to session Stopped/Failed; stop/expiry/shutdown
+  kill the process and release its ports/overlays.
 - **Self-contained publish** bundles the .NET runtime — no `dotnet` install needed on
   the target machine.
 - **Distribution:** install to `/opt/emulation-station` (primary), AppImage/Flatpak later.
@@ -195,7 +213,7 @@ Key settings in `appsettings.json`:
 | `Station:Backend` | | Station backend pair: `Local` (default), `Ovirt` (future) |
 | `Station:SessionIdleTimeoutSeconds` | | Stop stream sessions with no client ping after N seconds (default 300, 0 = off) |
 | `LocalEmulation:StreamHost` | | External IP/domain used in stream `ConnectionInfo` (never localhost) |
-| `LocalEmulation:RdpHostPort` / `SunshineHostPort` / `SunshineApiPort` | | Host-forwarded stream ports for the local backend |
+| `LocalEmulation:Qemu:*` | | QEMU defaults for session VMs: `BinaryPath`, `QemuImgPath`, `MachineType`, `Accelerator` (`kvm`/`tcg`), `CpuModel`, `MemoryMb`, `CpuCores`, `Display`, `BootOrder`, `KioskId`, `GameDiskFileName`/`KioskDiskFileName`, `ExtraArgsFile`, `PciPassthroughDevices`, `PortRangeStart`/`PortRangeEnd` (host port pool for per-session stream forwards) |
 | `TmsBackend:BaseUrl` | | tms-backend URL to register with |
 | `TmsBackend:RegistrationSecret` | | Shared secret (matches `PcRegistration:Secret` on tms-backend) |
 | `TmsBackend:AutoRegister` | | Set false to run fully standalone/offline |

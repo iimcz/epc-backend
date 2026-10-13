@@ -1,0 +1,340 @@
+using System.Globalization;
+using System.Text;
+using emulation_station.Options;
+
+namespace emulation_station.Services.Qemu;
+
+/// <summary>
+/// Per-instance QEMU configuration, built fluently and rendered to a command line by
+/// <see cref="BuildArguments"/>. This is the building block for the local backend: session
+/// launch composes resources, drives, networking and passthrough here, and station
+/// operators can inject site-specific flags via <see cref="WithExtraArgsFile"/>.
+/// </summary>
+public sealed class QemuInstanceConfig
+{
+    private readonly List<DriveSpec> _drives = [];
+    private readonly List<string[]> _networks = [];
+    private readonly List<string> _pciArgs = [];
+    private readonly List<string> _extraArgs = [];
+    private int _networkCount;
+    private int _rootPortCount;
+    private string? _qmpSocketPath;
+
+    public string BinaryPath { get; private set; } = "qemu-system-x86_64";
+    public string? MachineType { get; private set; } = "q35";
+    public string? Accelerator { get; private set; } = "kvm";
+    public string? CpuModel { get; private set; } = "host";
+    public int MemoryMb { get; private set; } = 4096;
+    public int CpuCores { get; private set; } = 4;
+    public string? Display { get; private set; } = "none";
+    public string? BootOrder { get; private set; } = "c";
+    public string? Name { get; private set; }
+    public string? VgaModel { get; private set; }
+
+    private sealed record DriveSpec(string Id, string Path, string Format, string Interface, bool ReadOnly);
+
+    /// <summary>Creates a config pre-filled from the station's <see cref="QemuOptions"/>.</summary>
+    public static QemuInstanceConfig FromOptions(QemuOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return new QemuInstanceConfig()
+            .WithBinaryPath(options.BinaryPath)
+            .WithMachineType(options.MachineType)
+            .WithAccelerator(string.IsNullOrWhiteSpace(options.Accelerator) ? null : options.Accelerator)
+            .WithCpuModel(string.IsNullOrWhiteSpace(options.CpuModel) ? null : options.CpuModel)
+            .WithMemory(options.MemoryMb)
+            .WithCpuCores(options.CpuCores)
+            .WithDisplay(string.IsNullOrWhiteSpace(options.Display) ? null : options.Display)
+            .WithBootOrder(string.IsNullOrWhiteSpace(options.BootOrder) ? null : options.BootOrder);
+    }
+
+    // ── Machine / resources ──────────────────────────────────────────────
+
+    public QemuInstanceConfig WithBinaryPath(string binaryPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(binaryPath);
+        BinaryPath = binaryPath;
+        return this;
+    }
+
+    /// <summary>Null/empty omits the -machine flag (QEMU default).</summary>
+    public QemuInstanceConfig WithMachineType(string? machineType)
+    {
+        MachineType = machineType;
+        return this;
+    }
+
+    /// <summary>Null/empty omits the -accel flag (QEMU default, usually TCG).</summary>
+    public QemuInstanceConfig WithAccelerator(string? accelerator)
+    {
+        Accelerator = accelerator;
+        return this;
+    }
+
+    /// <summary>Null/empty omits the -cpu flag (QEMU default).</summary>
+    public QemuInstanceConfig WithCpuModel(string? cpuModel)
+    {
+        CpuModel = cpuModel;
+        return this;
+    }
+
+    /// <summary>Guest RAM in MiB (-m).</summary>
+    public QemuInstanceConfig WithMemory(int megabytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(megabytes, 1);
+        MemoryMb = megabytes;
+        return this;
+    }
+
+    /// <summary>Guest vCPU count (-smp).</summary>
+    public QemuInstanceConfig WithCpuCores(int cores)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(cores, 1);
+        CpuCores = cores;
+        return this;
+    }
+
+    /// <summary>Emulated VGA model (-vga), e.g. "std", "virtio", "none". Null/empty omits the flag.</summary>
+    public QemuInstanceConfig WithVga(string? vgaModel)
+    {
+        VgaModel = vgaModel;
+        return this;
+    }
+
+    /// <summary>Instance name (-name), shows up in process listings.</summary>
+    public QemuInstanceConfig WithName(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        Name = name;
+        return this;
+    }
+
+    /// <summary>Display backend (-display), e.g. "none", "gtk", "vnc=:0". Null/empty omits the flag.</summary>
+    public QemuInstanceConfig WithDisplay(string? display)
+    {
+        Display = display;
+        return this;
+    }
+
+    /// <summary>Boot order (-boot order=…), e.g. "c" (first disk), "d" (cdrom). Null/empty omits the flag.</summary>
+    public QemuInstanceConfig WithBootOrder(string? bootOrder)
+    {
+        BootOrder = bootOrder;
+        return this;
+    }
+
+    // ── Storage ──────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Attaches a disk image as a drive with the given id (e.g. "game", "kiosk") — the id
+    /// is how the guest (and later code) refers to the drive. Default format is qcow2,
+    /// default interface is virtio-blk.
+    /// </summary>
+    public QemuInstanceConfig WithDrive(
+        string id,
+        string path,
+        string format = "qcow2",
+        string diskInterface = "virtio",
+        bool readOnly = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        _drives.Add(new DriveSpec(id, path, format, diskInterface, readOnly));
+        return this;
+    }
+
+    // ── Networking ───────────────────────────────────────────────────────
+
+    /// <summary>
+    /// User-mode (slirp) networking: the guest gets NAT'd outbound access, and each
+    /// host→guest port forward is published on the host (e.g. RDP/Sunshine). The map is
+    /// host port → guest port. May be called multiple times for multiple NICs.
+    /// </summary>
+    public QemuInstanceConfig WithUserNetwork(IReadOnlyDictionary<int, int>? hostForwards = null)
+    {
+        var id = $"net{_networkCount++}";
+        var netdev = new StringBuilder($"user,id={id}");
+        if (hostForwards is { Count: > 0 })
+        {
+            foreach (var (hostPort, guestPort) in hostForwards.OrderBy(kv => kv.Key))
+            {
+                netdev.Append(CultureInfo.InvariantCulture, $",hostfwd=tcp::{hostPort}-:{guestPort}");
+            }
+        }
+
+        _networks.Add(["-netdev", netdev.ToString(), "-device", $"virtio-net-pci,netdev={id}"]);
+        return this;
+    }
+
+    /// <summary>
+    /// Bridged networking: attaches the guest to a host bridge (real presence on the LAN).
+    /// May be called multiple times for multiple NICs.
+    /// </summary>
+    public QemuInstanceConfig WithBridgedNetwork(string bridgeInterface)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(bridgeInterface);
+        var id = $"net{_networkCount++}";
+        _networks.Add(["-netdev", $"bridge,id={id},br={bridgeInterface}", "-device", $"virtio-net-pci,netdev={id}"]);
+        return this;
+    }
+
+    // ── Passthrough / control ────────────────────────────────────────────
+
+    /// <summary>
+    /// Passes a host PCI device (BDF address like "0000:01:00.0", e.g. a GPU) through to
+    /// the guest via vfio-pci. On q35 machines the device is placed behind its own
+    /// pcie-root-port, which is where vfio devices belong on that chipset.
+    /// </summary>
+    public QemuInstanceConfig WithPciPassthrough(string pciAddress)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pciAddress);
+        if (MachineType?.StartsWith("q35", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            var rootPortId = $"rp{_rootPortCount++}";
+            _pciArgs.Add("-device");
+            _pciArgs.Add($"pcie-root-port,id={rootPortId},bus=pcie.0");
+            _pciArgs.Add("-device");
+            _pciArgs.Add($"vfio-pci,host={pciAddress},bus={rootPortId}");
+        }
+        else
+        {
+            _pciArgs.Add("-device");
+            _pciArgs.Add($"vfio-pci,host={pciAddress}");
+        }
+
+        return this;
+    }
+
+    /// <summary>QMP control socket (unix), for later in-band control (reset, quit, …).</summary>
+    public QemuInstanceConfig WithQmpSocket(string socketPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(socketPath);
+        _qmpSocketPath = socketPath;
+        return this;
+    }
+
+    // ── Extra arguments ──────────────────────────────────────────────────
+
+    /// <summary>Appends raw QEMU arguments verbatim (later arguments override earlier ones).</summary>
+    public QemuInstanceConfig WithExtraArgs(IEnumerable<string> args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        _extraArgs.AddRange(args.Where(a => !string.IsNullOrWhiteSpace(a)));
+        return this;
+    }
+
+    /// <summary>
+    /// Reads additional QEMU arguments from a file: one or more whitespace-separated
+    /// arguments per line; blank lines and '#' comments are ignored. Relative paths
+    /// resolve against the station's working directory.
+    /// </summary>
+    public QemuInstanceConfig WithExtraArgsFile(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var fullPath = Path.GetFullPath(path);
+        if (!File.Exists(fullPath))
+        {
+            throw new FileNotFoundException($"QEMU extra arguments file not found: '{fullPath}'.", fullPath);
+        }
+
+        var args = new List<string>();
+        foreach (var rawLine in File.ReadLines(fullPath))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#'))
+            {
+                continue;
+            }
+
+            args.AddRange(line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        return WithExtraArgs(args);
+    }
+
+    // ── Rendering ────────────────────────────────────────────────────────
+
+    /// <summary>Renders the full QEMU command-line arguments (without the binary path).</summary>
+    public IReadOnlyList<string> BuildArguments()
+    {
+        var args = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(Accelerator))
+        {
+            args.Add("-accel");
+            args.Add(Accelerator);
+        }
+
+        if (!string.IsNullOrWhiteSpace(MachineType))
+        {
+            args.Add("-machine");
+            args.Add(MachineType);
+        }
+
+        if (!string.IsNullOrWhiteSpace(CpuModel))
+        {
+            args.Add("-cpu");
+            args.Add(CpuModel);
+        }
+
+        args.Add("-smp");
+        args.Add(CpuCores.ToString(CultureInfo.InvariantCulture));
+        args.Add("-m");
+        args.Add(MemoryMb.ToString(CultureInfo.InvariantCulture));
+
+        if (!string.IsNullOrWhiteSpace(Name))
+        {
+            args.Add("-name");
+            args.Add(Name);
+        }
+
+        if (!string.IsNullOrWhiteSpace(Display))
+        {
+            args.Add("-display");
+            args.Add(Display);
+        }
+
+        if (!string.IsNullOrWhiteSpace(VgaModel))
+        {
+            args.Add("-vga");
+            args.Add(VgaModel);
+        }
+
+        if (!string.IsNullOrWhiteSpace(BootOrder))
+        {
+            args.Add("-boot");
+            args.Add($"order={BootOrder}");
+        }
+
+        foreach (var drive in _drives)
+        {
+            // QEMU's -drive syntax is comma-separated; a literal comma in the path is escaped as ",,".
+            var spec = $"id={drive.Id},file={drive.Path.Replace(",", ",,")},format={drive.Format},if={drive.Interface}";
+            if (drive.ReadOnly)
+            {
+                spec += ",readonly=on";
+            }
+
+            args.Add("-drive");
+            args.Add(spec);
+        }
+
+        foreach (var network in _networks)
+        {
+            args.AddRange(network);
+        }
+
+        args.AddRange(_pciArgs);
+
+        if (!string.IsNullOrWhiteSpace(_qmpSocketPath))
+        {
+            args.Add("-qmp");
+            args.Add($"unix:{_qmpSocketPath},server=on,wait=off");
+        }
+
+        // Extra arguments go last so they can override anything above.
+        args.AddRange(_extraArgs);
+
+        return args;
+    }
+}
