@@ -197,6 +197,15 @@ State kinds: `DOWNLOADING`, `WAITING_FOR_DEPENDENCIES`, `READY` (games);
   `LocalEmulation:Qemu:Accelerator=tcg` to run without KVM. WSL2 works (nested
   virtualization). Process exit maps to session Stopped/Failed; stop/expiry/shutdown
   kill the process and release its ports/overlays.
+- **View-only browser console**: when `LocalEmulation:Qemu:EnableVncView` is true (default),
+  each session also gets a VNC WebSocket listener. QEMU is launched with
+  `-vnc 127.0.0.x:0,websocket=0.0.0.0:{wsPort}` — the raw VNC TCP binds to a per-session
+  loopback address (the whole 127/8 block is loopback on Linux, so it's never reachable
+  from the network; display 0 → TCP 5900 is safe because each session gets a distinct
+  loopback IP via a counter). The WebSocket port comes from the host port pool and is
+  reported as a `vnc-view` StreamOutput. The UI renders it with noVNC in view-only mode.
+  Requires QEMU 6.0+ (`websocket=host:port` syntax). The WebSocket listener is
+  unauthenticated — same trust model as the exposed RDP port (trusted LAN only).
 - **Self-contained publish** bundles the .NET runtime — no `dotnet` install needed on
   the target machine.
 - **Distribution:** install to `/opt/emulation-station` (primary), AppImage/Flatpak later.
@@ -213,7 +222,7 @@ Key settings in `appsettings.json`:
 | `Station:Backend` | | Station backend pair: `Local` (default), `Ovirt` (future) |
 | `Station:SessionIdleTimeoutSeconds` | | Stop stream sessions with no client ping after N seconds (default 300, 0 = off) |
 | `LocalEmulation:StreamHost` | | External IP/domain used in stream `ConnectionInfo` (never localhost) |
-| `LocalEmulation:Qemu:*` | | QEMU defaults for session VMs: `BinaryPath`, `QemuImgPath`, `MachineType`, `Accelerator` (`kvm`/`tcg`), `CpuModel`, `MemoryMb`, `CpuCores`, `Display`, `BootOrder`, `KioskId`, `GameDiskFileName`/`KioskDiskFileName`, `ExtraArgsFile`, `PciPassthroughDevices`, `PortRangeStart`/`PortRangeEnd` (host port pool for per-session stream forwards) |
+| `LocalEmulation:Qemu:*` | | QEMU defaults for session VMs: `BinaryPath`, `QemuImgPath`, `MachineType`, `Accelerator` (`kvm`/`tcg`), `CpuModel`, `MemoryMb`, `CpuCores`, `Display`, `BootOrder`, `KioskId`, `GameDiskFileName`/`KioskDiskFileName`, `ExtraArgsFile`, `PciPassthroughDevices`, `EnableVncView` (per-session VNC WebSocket for view-only browser console, requires QEMU 6.0+), `PortRangeStart`/`PortRangeEnd` (host port pool for per-session stream forwards) |
 | `TmsBackend:BaseUrl` | | tms-backend URL to register with |
 | `TmsBackend:RegistrationSecret` | | Shared secret (matches `PcRegistration:Secret` on tms-backend) |
 | `TmsBackend:AutoRegister` | | Set false to run fully standalone/offline |

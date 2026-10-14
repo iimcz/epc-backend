@@ -77,6 +77,14 @@ public sealed class QemuOptions : IValidatableObject
     public IReadOnlyList<string> PciPassthroughDevices { get; set; } = [];
 
     /// <summary>
+    /// Enable a per-session VNC WebSocket listener for view-only console access in the
+    /// browser (via noVNC). The raw VNC TCP listener binds to a per-session loopback
+    /// address (never reachable from the network); only the WebSocket port is exposed.
+    /// Requires QEMU 6.0+ (websocket=host:port syntax). Default: true.
+    /// </summary>
+    public bool EnableVncView { get; set; } = true;
+
+    /// <summary>
     /// First port of the host port pool. Every session allocates its own host-forwarded
     /// ports (RDP, Sunshine, Sunshine API, …) from this range, so concurrent sessions
     /// never collide. Default 41000.

@@ -19,6 +19,7 @@ public sealed class QemuInstanceConfig
     private int _networkCount;
     private int _rootPortCount;
     private string? _qmpSocketPath;
+    private string? _vncArg;
 
     public string BinaryPath { get; private set; } = "qemu-system-x86_64";
     public string? MachineType { get; private set; } = "q35";
@@ -213,6 +214,22 @@ public sealed class QemuInstanceConfig
         return this;
     }
 
+    /// <summary>
+    /// VNC server with an independent WebSocket listener. The raw VNC TCP binds to a
+    /// loopback address (unreachable from the network — the whole 127/8 block is loopback
+    /// on Linux); browsers connect via the WebSocket listener for view-only console access.
+    /// Requires QEMU 6.0+ (websocket=host:port syntax). Display is always 0; each session
+    /// must use a distinct loopback host so the fixed TCP port 5900 never collides.
+    /// </summary>
+    public QemuInstanceConfig WithVncWebSocketLoopback(string loopbackHost, string wsHost, int wsPort)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(loopbackHost);
+        ArgumentException.ThrowIfNullOrWhiteSpace(wsHost);
+        ArgumentOutOfRangeException.ThrowIfLessThan(wsPort, 1);
+        _vncArg = $"{loopbackHost}:0,websocket={wsHost}:{wsPort}";
+        return this;
+    }
+
     // ── Extra arguments ──────────────────────────────────────────────────
 
     /// <summary>Appends raw QEMU arguments verbatim (later arguments override earlier ones).</summary>
@@ -330,6 +347,12 @@ public sealed class QemuInstanceConfig
         {
             args.Add("-qmp");
             args.Add($"unix:{_qmpSocketPath},server=on,wait=off");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_vncArg))
+        {
+            args.Add("-vnc");
+            args.Add(_vncArg);
         }
 
         // Extra arguments go last so they can override anything above.

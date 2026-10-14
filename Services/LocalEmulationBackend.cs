@@ -42,7 +42,17 @@ public sealed class LocalEmulationBackend(
     private const int RdpPortIndex = 0;
     private const int SunshinePortIndex = 1;
     private const int SunshineApiPortIndex = 2;
+    private const int VncWsPortIndex = 3;
     private const int PortsPerSession = 3;
+    private const int PortsPerSessionWithVnc = 4;
+
+    /// <summary>
+    /// Counter for per-session VNC loopback addresses (127.0.0.2, 127.0.0.3, …). The raw
+    /// VNC TCP listener binds to these so it's never reachable from the network; each
+    /// session needs a distinct address because display 0 always maps to TCP port 5900.
+    /// Wraps within 127.0.0.2–254 (~253 concurrent sessions — far beyond realistic).
+    /// </summary>
+    private int _vncLoopbackCounter;
 
     private sealed record ActiveSession(
         StreamSession Session,
@@ -132,15 +142,51 @@ public sealed class LocalEmulationBackend(
 
         // This session's host ports for the RDP/Sunshine/Sunshine-API forwards — one pool
         // serves all of them (and anything added later), so concurrent sessions never collide.
+        var portsNeeded = qemuOpts.EnableVncView ? PortsPerSessionWithVnc : PortsPerSession;
         IReadOnlyList<int> ports;
         try
         {
-            ports = portPool.Allocate(PortsPerSession);
+            ports = portPool.Allocate(portsNeeded);
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Cannot start session for {GameId}: no free host ports", gameId);
             return null;
+        }
+
+        var outputs = new List<StreamOutput>
+        {
+            new(
+                Id: "rdp",
+                DisplayName: "RDP",
+                ConnectionInfo: new Dictionary<string, string>
+                {
+                    ["host"] = opts.StreamHost,
+                    ["port"] = ports[RdpPortIndex].ToString(),
+                },
+                RequiresPinPairing: false),
+            new(
+                Id: "sunshine",
+                DisplayName: "Sunshine (Moonlight)",
+                ConnectionInfo: new Dictionary<string, string>
+                {
+                    ["host"] = opts.StreamHost,
+                    ["port"] = ports[SunshinePortIndex].ToString(),
+                },
+                RequiresPinPairing: true),
+        };
+
+        if (qemuOpts.EnableVncView)
+        {
+            outputs.Add(new(
+                Id: "vnc-view",
+                DisplayName: "Console (view-only, browser)",
+                ConnectionInfo: new Dictionary<string, string>
+                {
+                    ["host"] = opts.StreamHost,
+                    ["port"] = ports[VncWsPortIndex].ToString(),
+                },
+                RequiresPinPairing: false));
         }
 
         var session = new StreamSession
@@ -151,27 +197,7 @@ public sealed class LocalEmulationBackend(
             StartedAt = DateTimeOffset.UtcNow,
             LastSeenAt = DateTimeOffset.UtcNow,
             Status = StreamStatus.Starting,
-            Outputs =
-            [
-                new(
-                    Id: "rdp",
-                    DisplayName: "RDP",
-                    ConnectionInfo: new Dictionary<string, string>
-                    {
-                        ["host"] = opts.StreamHost,
-                        ["port"] = ports[RdpPortIndex].ToString(),
-                    },
-                    RequiresPinPairing: false),
-                new(
-                    Id: "sunshine",
-                    DisplayName: "Sunshine (Moonlight)",
-                    ConnectionInfo: new Dictionary<string, string>
-                    {
-                        ["host"] = opts.StreamHost,
-                        ["port"] = ports[SunshinePortIndex].ToString(),
-                    },
-                    RequiresPinPairing: true),
-            ],
+            Outputs = outputs,
         };
 
         // Per-session disk overlays over the shared base images. The bases stay read-only
@@ -206,6 +232,13 @@ public sealed class LocalEmulationBackend(
                 [ports[SunshinePortIndex]] = GuestSunshinePort,
                 [ports[SunshineApiPortIndex]] = GuestSunshineApiPort,
             });
+
+        if (qemuOpts.EnableVncView)
+        {
+            // Raw VNC TCP on a per-session loopback address (never exposed); WebSocket
+            // on all interfaces, port from the pool — this is what the browser connects to.
+            config.WithVncWebSocketLoopback(NextVncLoopbackHost(), "0.0.0.0", ports[VncWsPortIndex]);
+        }
 
         foreach (var device in qemuOpts.PciPassthroughDevices)
         {
@@ -432,5 +465,18 @@ public sealed class LocalEmulationBackend(
             // Fall through
         }
         return null;
+    }
+
+    /// <summary>
+    /// Next per-session VNC loopback address: 127.0.0.2, 127.0.0.3, … wrapping within
+    /// 2–254. The whole 127/8 block is loopback on Linux, so the raw VNC TCP listener is
+    /// never reachable from the network. Display 0 (TCP 5900) is safe because each
+    /// session gets a distinct loopback IP.
+    /// </summary>
+    private string NextVncLoopbackHost()
+    {
+        var n = Interlocked.Increment(ref _vncLoopbackCounter);
+        var last = ((n - 1) % 253) + 2;
+        return $"127.0.0.{last}";
     }
 }
