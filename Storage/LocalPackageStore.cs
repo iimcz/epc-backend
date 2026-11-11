@@ -271,7 +271,7 @@ public sealed class LocalPackageStore : IPackageStore
         CancellationToken ct = default)
     {
         var contentDir = GetPackageContentPath(record.Id);
-        var success = await DownloadAndExtractAsync(record.PackageUrl, contentDir, progress, ct);
+        var success = await DownloadAndExtractAsync(record.PackageUrl, contentDir, "game.qcow2", progress, ct);
         return success ? contentDir : null;
     }
 
@@ -282,7 +282,7 @@ public sealed class LocalPackageStore : IPackageStore
         CancellationToken ct = default)
     {
         var contentDir = GetKioskContentPath(record.Id);
-        var success = await DownloadAndExtractAsync(record.KioskUrl, contentDir, progress, ct);
+        var success = await DownloadAndExtractAsync(record.KioskUrl, contentDir, "kiosk.qcow2", progress, ct);
         return success ? contentDir : null;
     }
 
@@ -314,8 +314,9 @@ public sealed class LocalPackageStore : IPackageStore
     private async Task<bool> DownloadAndExtractAsync(
         string url,
         string targetDir,
-        IProgress<int>? progress,
-        CancellationToken ct)
+        string fileName = "game.qcow2",
+        IProgress<int>? progress = null,
+        CancellationToken ct = default)
     {
         // Stage into a sibling temp directory so a crash mid-download never leaves a
         // half-extracted package that looks ready.
@@ -369,7 +370,7 @@ public sealed class LocalPackageStore : IPackageStore
             else
             {
                 Directory.CreateDirectory(tempDir);
-                File.Move(tempFile, Path.Combine(tempDir, Path.GetFileName(url) is { Length: > 0 } name ? name : "package.bin"));
+                File.Move(tempFile, Path.Combine(tempDir, fileName));
                 tempFile = null!; // already moved
             }
 
