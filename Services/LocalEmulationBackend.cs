@@ -224,8 +224,8 @@ public sealed class LocalEmulationBackend(
 
         var config = QemuInstanceConfig.FromOptions(qemuOpts)
             .WithName($"tms-{session.Id}")
-            .WithDrive(GameDriveId, Path.Combine(sessionDir, "game.qcow2"))
             .WithDrive(KioskDriveId, Path.Combine(sessionDir, "kiosk.qcow2"))
+            .WithDrive(GameDriveId, Path.Combine(sessionDir, "game.qcow2"))
             .WithUserNetwork(new Dictionary<int, int>
             {
                 [ports[RdpPortIndex]] = GuestRdpPort,
