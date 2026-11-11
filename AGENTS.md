@@ -70,7 +70,7 @@ sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relat
   - `IEmulationBackend.cs` — emulation seam: session lifecycle, stream outputs, session commands
   - `LocalEmulationBackend.cs` — local `IEmulationBackend`: launches one QEMU process per session (Linux-only)
   - `Qemu/` — the QEMU building block used by the local backend:
-    - `QemuInstanceConfig.cs` — per-session VM config (fluent: drives, networking, PCI passthrough, resources, extra args) rendered to a command line
+    - `QemuInstanceConfig.cs` — per-session VM config (fluent: drives, networking, audio, PCI passthrough, resources, extra args) rendered to a command line
     - `QemuLauncher.cs` — starts the QEMU process and captures its stdout/stderr to the log
     - `QemuProcess.cs` — process wrapper: pid, exit event, kill/dispose
   - `StreamSession.cs` — session/stream-output model shared by the backend and the API
@@ -206,6 +206,15 @@ State kinds: `DOWNLOADING`, `WAITING_FOR_DEPENDENCIES`, `READY` (games);
   reported as a `vnc-view` StreamOutput. The UI renders it with noVNC in view-only mode.
   Requires QEMU 6.0+ (`websocket=host:port` syntax). The WebSocket listener is
   unauthenticated — same trust model as the exposed RDP port (trusted LAN only).
+- **Audio rides the VNC connection**: when `LocalEmulation:Qemu:EnableAudio` is true
+  (default), each session gets an emulated sound card (`AudioDevice`, default `intel-hda`
+  paired with an `hda-duplex` codec) on a dedicated audiodev
+  (`-audiodev {AudioDriver},id=audio0`; default driver `none` discards host-side output).
+  The `-vnc` option references that audiodev (`…,audiodev=audio0`), so QEMU captures the
+  guest's playback and streams it to VNC clients that advertise the audio pseudo-encoding
+  (-259) on the same WebSocket connection as the framebuffer — no extra port or
+  StreamOutput. The UI's noVNC wrapper (`qemu-sound.ts`) speaks that extension. Use e.g.
+  `AudioDriver=pa` to also play audio on the host.
 - **Self-contained publish** bundles the .NET runtime — no `dotnet` install needed on
   the target machine.
 - **Distribution:** install to `/opt/emulation-station` (primary), AppImage/Flatpak later.
@@ -222,7 +231,7 @@ Key settings in `appsettings.json`:
 | `Station:Backend` | | Station backend pair: `Local` (default), `Ovirt` (future) |
 | `Station:SessionIdleTimeoutSeconds` | | Stop stream sessions with no client ping after N seconds (default 300, 0 = off) |
 | `LocalEmulation:StreamHost` | | External IP/domain used in stream `ConnectionInfo` (never localhost) |
-| `LocalEmulation:Qemu:*` | | QEMU defaults for session VMs: `BinaryPath`, `QemuImgPath`, `MachineType`, `Accelerator` (`kvm`/`tcg`), `CpuModel`, `MemoryMb`, `CpuCores`, `Display`, `BootOrder`, `KioskId`, `GameDiskFileName`/`KioskDiskFileName`, `ExtraArgsFile`, `PciPassthroughDevices`, `EnableVncView` (per-session VNC WebSocket for view-only browser console, requires QEMU 6.0+), `PortRangeStart`/`PortRangeEnd` (host port pool for per-session stream forwards) |
+| `LocalEmulation:Qemu:*` | | QEMU defaults for session VMs: `BinaryPath`, `QemuImgPath`, `MachineType`, `Accelerator` (`kvm`/`tcg`), `CpuModel`, `MemoryMb`, `CpuCores`, `Display`, `GraphicsDevice` (`-device` graphics model, default `VGA`), `BootOrder`, `KioskId`, `GameDiskFileName`/`KioskDiskFileName`, `ExtraArgsFile`, `PciPassthroughDevices`, `EnableVncView` (per-session VNC WebSocket for view-only browser console, requires QEMU 6.0+), `EnableAudio` (emulated sound card per session, streamed to VNC clients over the same WebSocket via QEMU's -259 audio pseudo-encoding), `AudioDriver` (`-audiodev` driver spec, default `none` = host output discarded), `AudioDevice` (sound card model, default `intel-hda` + `hda-duplex` codec), `PortRangeStart`/`PortRangeEnd` (host port pool for per-session stream forwards) |
 | `TmsBackend:BaseUrl` | | tms-backend URL to register with |
 | `TmsBackend:RegistrationSecret` | | Shared secret (matches `PcRegistration:Secret` on tms-backend) |
 | `TmsBackend:AutoRegister` | | Set false to run fully standalone/offline |

@@ -32,6 +32,12 @@ public sealed class LocalEmulationBackend(
     /// <summary>Drive id under which the kiosk disk is attached.</summary>
     public const string KioskDriveId = "kiosk";
 
+    /// <summary>
+    /// Audiodev id the session's sound card is attached to; also referenced by the -vnc
+    /// audiodev= option so guest audio is captured and streamed over the VNC connection.
+    /// </summary>
+    private const string AudioDeviceId = "audio0";
+
     // Well-known guest ports — the images run RDP/Sunshine on these; the host side of each
     // forward is per-session, allocated from the host port pool.
     private const int GuestRdpPort = 3389;
@@ -225,7 +231,7 @@ public sealed class LocalEmulationBackend(
         var config = QemuInstanceConfig.FromOptions(qemuOpts)
             .WithName($"tms-{session.Id}")
             .WithDrive(KioskDriveId, Path.Combine(sessionDir, "kiosk.qcow2"))
-            .WithDrive(GameDriveId, Path.Combine(sessionDir, "game.qcow2"))
+            .WithDrive(GameDriveId, Path.Combine(sessionDir, "game.qcow2"), removable: true)
             .WithUserNetwork(new Dictionary<int, int>
             {
                 [ports[RdpPortIndex]] = GuestRdpPort,
@@ -237,7 +243,23 @@ public sealed class LocalEmulationBackend(
         {
             // Raw VNC TCP on a per-session loopback address (never exposed); WebSocket
             // on all interfaces, port from the pool — this is what the browser connects to.
-            config.WithVncWebSocketLoopback(NextVncLoopbackHost(), "0.0.0.0", ports[VncWsPortIndex]);
+            // When audio is enabled, the VNC server also captures from the session's
+            // audiodev, so guest sound rides the same WebSocket connection (QEMU's -259
+            // audio pseudo-encoding) — no extra port or stream output.
+            config.WithVncWebSocketLoopback(
+                NextVncLoopbackHost(),
+                "0.0.0.0",
+                ports[VncWsPortIndex],
+                qemuOpts.EnableAudio ? AudioDeviceId : null);
+        }
+
+        if (qemuOpts.EnableAudio)
+        {
+            // Emulated sound card on a dedicated audiodev. The default "none" driver
+            // discards host-side output; VNC clients still get the audio via the capture
+            // tap above. Use e.g. "pa" to also play on the host.
+            config.WithAudioBackend(AudioDeviceId, qemuOpts.AudioDriver);
+            config.WithAudioDevice(qemuOpts.AudioDevice, AudioDeviceId);
         }
 
         foreach (var device in qemuOpts.PciPassthroughDevices)

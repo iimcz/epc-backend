@@ -48,6 +48,12 @@ public sealed class QemuOptions : IValidatableObject
     /// </summary>
     public string Display { get; set; } = "none";
 
+    /// <summary>
+    /// Emulated graphics device (-device …), e.g. "VGA" (default, standard VGA),
+    /// "virtio-vga", "qxl-vga". Empty omits the flag (QEMU default device).
+    /// </summary>
+    public string GraphicsDevice { get; set; } = "VGA";
+
     /// <summary>Boot order (QEMU -boot order=…). Default "c" (first hard disk). Empty omits the flag.</summary>
     public string BootOrder { get; set; } = "c";
 
@@ -83,6 +89,32 @@ public sealed class QemuOptions : IValidatableObject
     /// Requires QEMU 6.0+ (websocket=host:port syntax). Default: true.
     /// </summary>
     public bool EnableVncView { get; set; } = true;
+
+    /// <summary>
+    /// Attach an emulated sound card to every session, backed by its own audiodev. The guest's
+    /// audio is streamed to VNC clients that advertise QEMU's audio pseudo-encoding (-259) on
+    /// the existing VNC WebSocket connection (see <see cref="EnableVncView"/>) — no extra ports.
+    /// Default: true.
+    /// </summary>
+    public bool EnableAudio { get; set; } = true;
+
+    /// <summary>
+    /// -audiodev driver spec for the session's audiodev (the id is appended automatically),
+    /// e.g. "none" (default — discards host-side output, VNC clients still get the audio),
+    /// "pa,server=…" (play on the host via PulseAudio), "wav,path=…". Extra comma-separated
+    /// audiodev options may be included in the string.
+    /// </summary>
+    [Required]
+    public string AudioDriver { get; set; } = "none";
+
+    /// <summary>
+    /// Emulated sound card model attached to the session's audiodev
+    /// (-device …,audiodev=…). "intel-hda" (default) is paired with an hda-duplex codec —
+    /// the controller alone has no codec and produces no streams. Any other model (e.g.
+    /// "AC97") is attached as-is.
+    /// </summary>
+    [Required]
+    public string AudioDevice { get; set; } = "intel-hda";
 
     /// <summary>
     /// First port of the host port pool. Every session allocates its own host-forwarded

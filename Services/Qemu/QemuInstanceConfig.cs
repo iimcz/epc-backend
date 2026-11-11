@@ -16,10 +16,13 @@ public sealed class QemuInstanceConfig
     private readonly List<string[]> _networks = [];
     private readonly List<string> _pciArgs = [];
     private readonly List<string> _extraArgs = [];
+    private readonly List<(string Model, string AudiodevId)> _audioDevices = [];
     private int _networkCount;
     private int _rootPortCount;
     private string? _qmpSocketPath;
     private string? _vncArg;
+    private string? _audioBackendId;
+    private string? _audioBackendDriver;
 
     public string BinaryPath { get; private set; } = "qemu-system-x86_64";
     public string? MachineType { get; private set; } = "q35";
@@ -30,9 +33,9 @@ public sealed class QemuInstanceConfig
     public string? Display { get; private set; } = "none";
     public string? BootOrder { get; private set; } = "c";
     public string? Name { get; private set; }
-    public string? VgaModel { get; private set; }
+    public string? GraphicsDevice { get; private set; }
 
-    private sealed record DriveSpec(string Id, string Path, string Format, string Interface, bool ReadOnly);
+    private sealed record DriveSpec(string Id, string Path, string Format, bool ReadOnly, bool Removable);
 
     /// <summary>Creates a config pre-filled from the station's <see cref="QemuOptions"/>.</summary>
     public static QemuInstanceConfig FromOptions(QemuOptions options)
@@ -46,6 +49,7 @@ public sealed class QemuInstanceConfig
             .WithMemory(options.MemoryMb)
             .WithCpuCores(options.CpuCores)
             .WithDisplay(string.IsNullOrWhiteSpace(options.Display) ? null : options.Display)
+            .WithGraphicsDevice(string.IsNullOrWhiteSpace(options.GraphicsDevice) ? null : options.GraphicsDevice)
             .WithBootOrder(string.IsNullOrWhiteSpace(options.BootOrder) ? null : options.BootOrder);
     }
 
@@ -95,10 +99,10 @@ public sealed class QemuInstanceConfig
         return this;
     }
 
-    /// <summary>Emulated VGA model (-vga), e.g. "std", "virtio", "none". Null/empty omits the flag.</summary>
-    public QemuInstanceConfig WithVga(string? vgaModel)
+    /// <summary>Emulated graphics device (-device), e.g. "VGA", "virtio-vga", "qxl-vga". Null/empty omits the flag (QEMU default).</summary>
+    public QemuInstanceConfig WithGraphicsDevice(string? device)
     {
-        VgaModel = vgaModel;
+        GraphicsDevice = device;
         return this;
     }
 
@@ -135,12 +139,12 @@ public sealed class QemuInstanceConfig
         string id,
         string path,
         string format = "qcow2",
-        string diskInterface = "virtio",
-        bool readOnly = false)
+        bool readOnly = false,
+        bool removable = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        _drives.Add(new DriveSpec(id, path, format, diskInterface, readOnly));
+        _drives.Add(new DriveSpec(id, path, format, readOnly, removable));
         return this;
     }
 
@@ -220,13 +224,55 @@ public sealed class QemuInstanceConfig
     /// on Linux); browsers connect via the WebSocket listener for view-only console access.
     /// Requires QEMU 6.0+ (websocket=host:port syntax). Display is always 0; each session
     /// must use a distinct loopback host so the fixed TCP port 5900 never collides.
+    /// When <paramref name="audiodevId"/> is set, the VNC server captures audio from that
+    /// audiodev (audiodev=… on the -vnc option), so VNC clients that advertise QEMU's audio
+    /// pseudo-encoding (-259) receive the guest's sound on the same connection as the
+    /// framebuffer — audio rides the VNC channel, no extra listener.
     /// </summary>
-    public QemuInstanceConfig WithVncWebSocketLoopback(string loopbackHost, string wsHost, int wsPort)
+    public QemuInstanceConfig WithVncWebSocketLoopback(string loopbackHost, string wsHost, int wsPort, string? audiodevId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(loopbackHost);
         ArgumentException.ThrowIfNullOrWhiteSpace(wsHost);
         ArgumentOutOfRangeException.ThrowIfLessThan(wsPort, 1);
         _vncArg = $"{loopbackHost}:0,websocket={wsHost}:{wsPort}";
+        if (!string.IsNullOrWhiteSpace(audiodevId))
+        {
+            _vncArg += $",audiodev={audiodevId}";
+        }
+        return this;
+    }
+
+    // ── Audio ────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Audio backend (-audiodev driver,id=…). The driver spec may include extra
+    /// comma-separated audiodev options (e.g. "pa,server=…"); the id is appended here.
+    /// The guest's playback is captured from this audiodev and streamed to VNC clients
+    /// (see <see cref="WithVncWebSocketLoopback"/>).
+    /// </summary>
+    public QemuInstanceConfig WithAudioBackend(string id, string driverSpec)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(driverSpec);
+        _audioBackendId = id;
+        _audioBackendDriver = driverSpec;
+        return this;
+    }
+
+    /// <summary>
+    /// Attaches an emulated sound card to the given audiodev (-device model,audiodev=…).
+    /// "intel-hda" is paired with an hda-duplex codec — the controller alone has no codec
+    /// and produces no audio streams. May be called multiple times.
+    /// </summary>
+    public QemuInstanceConfig WithAudioDevice(string model, string audiodevId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentException.ThrowIfNullOrWhiteSpace(audiodevId);
+        _audioDevices.Add((model, audiodevId));
+        if (model.Equals("intel-hda", StringComparison.OrdinalIgnoreCase))
+        {
+            _audioDevices.Add(("hda-duplex", audiodevId));
+        }
         return this;
     }
 
@@ -311,10 +357,10 @@ public sealed class QemuInstanceConfig
             args.Add(Display);
         }
 
-        if (!string.IsNullOrWhiteSpace(VgaModel))
+        if (!string.IsNullOrWhiteSpace(GraphicsDevice))
         {
-            args.Add("-vga");
-            args.Add(VgaModel);
+            args.Add("-device");
+            args.Add(GraphicsDevice);
         }
 
         if (!string.IsNullOrWhiteSpace(BootOrder))
@@ -323,17 +369,31 @@ public sealed class QemuInstanceConfig
             args.Add($"order={BootOrder}");
         }
 
+        if (_drives.Count > 0)
+        {
+            // We have drives, so first add an initial virtio-scsi device to attach them to.
+            args.Add("-device");
+            args.Add("virtio-scsi-pci,id=scsi0");
+        }
         foreach (var drive in _drives)
         {
+            var devSpec = $"scsi-hd,drive={drive.Id},bus=scsi0.0";
+
             // QEMU's -drive syntax is comma-separated; a literal comma in the path is escaped as ",,".
-            var spec = $"id={drive.Id},file={drive.Path.Replace(",", ",,")},format={drive.Format},if={drive.Interface}";
+            var driveSpec = $"id={drive.Id},file={drive.Path.Replace(",", ",,")},format={drive.Format},if=none,media=disk";
             if (drive.ReadOnly)
             {
-                spec += ",readonly=on";
+                driveSpec += ",readonly=on";
+            }
+            if (drive.Removable)
+            {
+                devSpec += ",removable=on";
             }
 
             args.Add("-drive");
-            args.Add(spec);
+            args.Add(driveSpec);
+            args.Add("-device");
+            args.Add(devSpec);
         }
 
         foreach (var network in _networks)
@@ -342,6 +402,20 @@ public sealed class QemuInstanceConfig
         }
 
         args.AddRange(_pciArgs);
+
+        if (!string.IsNullOrWhiteSpace(_audioBackendDriver))
+        {
+            args.Add("-audiodev");
+            args.Add($"{_audioBackendDriver},id={_audioBackendId}");
+        }
+        foreach (var (model, audiodevId) in _audioDevices)
+        {
+            args.Add("-device");
+            if (model.Equals("intel-hda", StringComparison.OrdinalIgnoreCase))
+                args.Add(model);
+            else
+                args.Add($"{model},audiodev={audiodevId}");
+        }
 
         if (!string.IsNullOrWhiteSpace(_qmpSocketPath))
         {
