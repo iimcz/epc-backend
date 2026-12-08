@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -12,6 +13,7 @@ using emulation_station.Options;
 using emulation_station.Services;
 using emulation_station.Storage;
 
+const string AgentAuthorizationPolicy = "TmsAgent";
 var builder = WebApplication.CreateBuilder(args);
 
 // ── Options ──────────────────────────────────────────────────────────────
@@ -85,10 +87,16 @@ if (authOptions.Mode == AuthMode.Jwt)
 
     builder.Services.AddAuthorization(options =>
     {
-        // Default-deny: every endpoint requires an authenticated user unless AllowAnonymous.
+        // Endpoints without an explicit policy require an authenticated user.
         options.FallbackPolicy = new AuthorizationPolicyBuilder()
             .RequireAuthenticatedUser()
             .Build();
+
+        options.AddPolicy(AgentAuthorizationPolicy, policy => policy.RequireAssertion(context =>
+            context.User.Identities.Any(identity => identity.IsAuthenticated) ||
+            (context.Resource is HttpContext httpContext &&
+             IsLoopback(httpContext.Connection.LocalIpAddress) &&
+             IsLoopback(httpContext.Connection.RemoteIpAddress))));
     });
 }
 
@@ -132,8 +140,11 @@ if (authOptions.Mode == AuthMode.Jwt)
 
 // ── gRPC service (TmsAgent) ──────────────────────────────────────────────
 // tms-backend dials this on the configured agent port (default 6001).
-// No auth on gRPC — it's a separate trust boundary (local network, registration-gated).
-app.MapGrpcService<TmsAgentService>();
+var agent = app.MapGrpcService<TmsAgentService>();
+if (authOptions.Mode == AuthMode.Jwt)
+{
+    agent.RequireAuthorization(AgentAuthorizationPolicy);
+}
 
 // ── HTTP API (for emulation-station-ui) ──────────────────────────────────
 app.MapAuthEndpoints();
@@ -142,3 +153,6 @@ app.MapStreamEndpoints();
 app.MapStationEndpoints();
 
 app.Run();
+
+static bool IsLoopback(IPAddress? address) =>
+    address is not null && IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);

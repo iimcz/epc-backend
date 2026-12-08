@@ -59,7 +59,7 @@ sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relat
 - `Auth/` — authentication helpers:
   - `AppRoles.cs` — role constants (must match tms-backend)
   - `UserAccess.cs` — role extraction from ClaimsPrincipal + per-game access checks
-- `Grpc/TmsAgentService.cs` — gRPC server implementing the TmsAgent service (no auth)
+- `Grpc/TmsAgentService.cs` — gRPC server implementing the TmsAgent service
 - `Storage/` — file-based persistence:
   - `IPackageStore.cs` — file-management seam: record persistence + content provisioning
   - `LocalPackageStore.cs` — local `IPackageStore`: JSON-file store + download/extract provisioning
@@ -126,15 +126,16 @@ Two modes, toggled via `Auth:Mode` in appsettings:
 - Public keys are fetched from tms-backend's `/.well-known/jwks.json` on startup, cached
   to `data/jwks-cache.json`, and refreshed hourly in the background.
 - If tms-backend is unreachable, the cached keys keep token verification working.
-- Fallback authorization policy: every endpoint requires an authenticated user unless
-  marked `AllowAnonymous()`. Only `/api/station/health` and `/api/auth/me` are anonymous.
+- The HTTP API requires an authenticated user except for `/api/station/health` and
+  `/api/auth/me`.
 - **Role-based game filtering**: the JWT carries role claims (`Administrator`, `Researcher`,
   `Guest`). Each game package has `AllowedRoles` (set at import time). A user sees a game
   if their roles intersect with `AllowedRoles`, **or** if they have the `Administrator`
   role (admin override). Unauthorized access returns 404 (not 403) to avoid revealing
   which games exist.
-- The gRPC TmsAgent service (port 6001) has **no auth** — it's a separate trust boundary
-  (local network, gated by the registration secret).
+- The gRPC TmsAgent listener binds to loopback by default (port 6001). Its authorization
+  policy accepts calls without a JWT only when both socket addresses are loopback.
+  The registration secret authenticates the station's registration request to TMS.
 
 ### How the UI authenticates (JWT mode)
 
