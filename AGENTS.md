@@ -218,6 +218,16 @@ State kinds: `DOWNLOADING`, `WAITING_FOR_DEPENDENCIES`, `READY` (games);
   reported as a `vnc-view` StreamOutput. The UI renders it with noVNC in view-only mode.
   Requires QEMU 6.0+ (`websocket=host:port` syntax). The WebSocket listener is
   unauthenticated — same trust model as the exposed RDP port (trusted LAN only).
+- **WebSocket proxy for raw-TCP outputs (RDP)**: browsers can't open raw TCP, so outputs
+  listed in `LocalEmulationBackend.WebSocketProxiedOutputs` (currently just `rdp`) are
+  bridged by the station itself: `GET /api/stream/{sessionId}/ws/{outputId}` accepts a
+  WebSocket and pipes it to the session's host-forwarded port on loopback. The `rdp`
+  StreamOutput carries a `webSocketPath` connection-info key pointing at that route.
+  To expose another port this way, add its output id + pool index to that table and a
+  matching hostfwd entry next to it. VNC is not proxied this way — QEMU serves its
+  WebSocket natively (see above). Same unauthenticated, trusted-LAN trust model; the
+  route is `AllowAnonymous` (browsers can't send bearer headers on a WebSocket upgrade)
+  and does the usual per-session access check itself, returning 404 on failure.
 - **Audio rides the VNC connection**: when `LocalEmulation:Qemu:EnableAudio` is true
   (default), each session gets an emulated sound card (`AudioDevice`, default `intel-hda`
   paired with an `hda-duplex` codec) on a dedicated audiodev

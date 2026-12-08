@@ -40,4 +40,18 @@ public interface IEmulationBackend
 
     /// <summary>All active sessions, ordered by StartedAt, newest first.</summary>
     IReadOnlyList<StreamSession> ListSessions();
+
+    /// <summary>
+    /// Resolves the local TCP target behind a WebSocket-proxied stream output, for backends
+    /// that bridge browser WebSocket connections to a session port themselves. The local
+    /// backend bridges raw-TCP host forwards (e.g. RDP) on loopback; VNC's WebSocket is
+    /// served natively by QEMU and is not proxied. The default implementation reports no
+    /// proxy target, so other backends don't have to implement this.
+    /// </summary>
+    bool TryGetWebSocketProxyTarget(string sessionId, string outputId, out string host, out int port)
+    {
+        host = string.Empty;
+        port = 0;
+        return false;
+    }
 }

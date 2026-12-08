@@ -129,6 +129,9 @@ await emulation.InitializeAsync();
 // ── Middleware ───────────────────────────────────────────────────────────
 app.UseExceptionHandler();
 app.UseCors();
+// Enables WebSocket upgrade handling for the per-session stream proxy
+// (/api/stream/{sessionId}/ws/{outputId}).
+app.UseWebSockets();
 
 // Auth middleware is only added in JWT mode. In None mode there are no schemes or
 // policies, so skipping these avoids "no authentication scheme" errors.

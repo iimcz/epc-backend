@@ -1,3 +1,5 @@
+using System.Net.Sockets;
+using System.Net.WebSockets;
 using Microsoft.Extensions.Options;
 using emulation_station.Auth;
 using emulation_station.Options;
@@ -24,6 +26,9 @@ public static class StreamEndpoints
         group.MapPost("/{sessionId}/stop", StopAsync);
         group.MapPost("/{sessionId}/command", CommandAsync);
         group.MapPost("/{sessionId}/ping", PingAsync);
+        // AllowAnonymous: browsers can't send a bearer header on a WebSocket upgrade, so
+        // the handler does the per-session access check itself (404 on failure).
+        group.MapGet("/{sessionId}/ws/{outputId}", WebSocketProxyAsync).AllowAnonymous();
 
         return app;
     }
@@ -188,6 +193,118 @@ public static class StreamEndpoints
 
         session.LastSeenAt = DateTimeOffset.UtcNow;
         return Results.Ok(ToDto(session, backend.IsSupported));
+    }
+
+    /// <summary>
+    /// WebSocket proxy for stream outputs the backend declares as WebSocket-proxied
+    /// (e.g. RDP — see LocalEmulationBackend's WebSocketProxiedOutputs): bridges the
+    /// browser's WebSocket to the session's raw TCP port on loopback, so browser clients
+    /// can reach raw-TCP services (RDP) that they couldn't open directly. VNC needs no
+    /// such bridge — QEMU serves its WebSocket listener natively. Same trust model as the
+    /// native VNC WebSocket listener: the session id is an unguessable GUID, LAN trusted.
+    /// </summary>
+    private static async Task WebSocketProxyAsync(
+        string sessionId,
+        string outputId,
+        HttpContext httpContext,
+        IEmulationBackend backend,
+        IPackageStore store,
+        IOptions<AuthOptions> authOptions,
+        CancellationToken ct)
+    {
+        if (!httpContext.WebSockets.IsWebSocketRequest)
+        {
+            httpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var session = backend.GetSession(sessionId);
+        if (session is null
+            || !CanAccessSession(authOptions.Value, httpContext.User, store, session)
+            || !backend.TryGetWebSocketProxyTarget(sessionId, outputId, out var host, out var port))
+        {
+            httpContext.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        using var webSocket = await httpContext.WebSockets.AcceptWebSocketAsync();
+        using var tcp = new TcpClient();
+        try
+        {
+            await tcp.ConnectAsync(host, port, ct);
+        }
+        catch (Exception)
+        {
+            await CloseQuietlyAsync(webSocket);
+            return;
+        }
+
+        var tcpStream = tcp.GetStream();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var wsToTcp = PumpWebSocketToStreamAsync(webSocket, tcpStream, cts.Token);
+        var tcpToWs = PumpStreamToWebSocketAsync(tcpStream, webSocket, cts.Token);
+        await Task.WhenAny(wsToTcp, tcpToWs);
+        cts.Cancel();
+        await Task.WhenAll(wsToTcp, tcpToWs); // pumps swallow their own end-of-stream errors
+        await CloseQuietlyAsync(webSocket);
+    }
+
+    /// <summary>Browser → session: forward WebSocket frames to the raw TCP stream.</summary>
+    private static async Task PumpWebSocketToStreamAsync(WebSocket webSocket, Stream stream, CancellationToken ct)
+    {
+        var buffer = new byte[64 * 1024];
+        try
+        {
+            while (webSocket.State == WebSocketState.Open)
+            {
+                var result = await webSocket.ReceiveAsync(buffer, ct);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    break;
+                }
+
+                await stream.WriteAsync(buffer.AsMemory(0, result.Count), ct);
+                await stream.FlushAsync(ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (WebSocketException) { }
+        catch (IOException) { }
+    }
+
+    /// <summary>Session → browser: forward raw TCP bytes as binary WebSocket frames.</summary>
+    private static async Task PumpStreamToWebSocketAsync(Stream stream, WebSocket webSocket, CancellationToken ct)
+    {
+        var buffer = new byte[64 * 1024];
+        try
+        {
+            while (webSocket.State == WebSocketState.Open)
+            {
+                var read = await stream.ReadAsync(buffer, ct);
+                if (read == 0)
+                {
+                    break; // TCP closed
+                }
+
+                await webSocket.SendAsync(buffer.AsMemory(0, read), WebSocketMessageType.Binary, endOfMessage: true, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (WebSocketException) { }
+        catch (IOException) { }
+    }
+
+    private static async Task CloseQuietlyAsync(WebSocket webSocket)
+    {
+        try
+        {
+            if (webSocket.State == WebSocketState.Open)
+            {
+                await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Session ended.", CancellationToken.None);
+            }
+        }
+        catch (WebSocketException) { }
+        catch (OperationCanceledException) { }
     }
 
     /// <summary>

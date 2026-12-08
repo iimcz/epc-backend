@@ -53,6 +53,21 @@ public sealed class LocalEmulationBackend(
     private const int PortsPerSessionWithVnc = 4;
 
     /// <summary>
+    /// Stream outputs the station exposes to browsers via its WebSocket proxy
+    /// (GET /api/stream/{sessionId}/ws/{outputId}, bridged to the raw TCP port on loopback),
+    /// mapped to their host-port pool index — the one place to edit when adding another
+    /// proxied service (add the output id here and a matching hostfwd entry below).
+    /// VNC is deliberately not listed: QEMU serves its WebSocket listener natively
+    /// (websocket= on -vnc, pool port VncWsPortIndex), so browsers connect to that
+    /// port directly (see EnableVncView).
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, int> WebSocketProxiedOutputs =
+        new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["rdp"] = RdpPortIndex,
+        };
+
+    /// <summary>
     /// Counter for per-session VNC loopback addresses (127.0.0.2, 127.0.0.3, …). The raw
     /// VNC TCP listener binds to these so it's never reachable from the network; each
     /// session needs a distinct address because display 0 always maps to TCP port 5900.
@@ -160,6 +175,16 @@ public sealed class LocalEmulationBackend(
             return null;
         }
 
+        var session = new StreamSession
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            GameId = gameId,
+            GameName = TryGetName(package.GameJson) ?? gameId,
+            StartedAt = DateTimeOffset.UtcNow,
+            LastSeenAt = DateTimeOffset.UtcNow,
+            Status = StreamStatus.Starting,
+        };
+
         var outputs = new List<StreamOutput>
         {
             new(
@@ -169,6 +194,9 @@ public sealed class LocalEmulationBackend(
                 {
                     ["host"] = opts.StreamHost,
                     ["port"] = ports[RdpPortIndex].ToString(),
+                    // Browsers can't speak raw TCP: the station bridges this output's
+                    // WebSocket to the host-forwarded port (see WebSocketProxiedOutputs).
+                    ["webSocketPath"] = $"/api/stream/{session.Id}/ws/rdp",
                 },
                 RequiresPinPairing: false),
             new(
@@ -195,16 +223,7 @@ public sealed class LocalEmulationBackend(
                 RequiresPinPairing: false));
         }
 
-        var session = new StreamSession
-        {
-            Id = Guid.NewGuid().ToString("N"),
-            GameId = gameId,
-            GameName = TryGetName(package.GameJson) ?? gameId,
-            StartedAt = DateTimeOffset.UtcNow,
-            LastSeenAt = DateTimeOffset.UtcNow,
-            Status = StreamStatus.Starting,
-            Outputs = outputs,
-        };
+        session.Outputs = outputs;
 
         // Per-session disk overlays over the shared base images. The bases stay read-only
         // (QEMU opens them through the backing chain), so concurrent sessions — even of the
@@ -341,6 +360,30 @@ public sealed class LocalEmulationBackend(
 
     public IReadOnlyList<StreamSession> ListSessions() =>
         _sessions.Values.Select(a => a.Session).OrderByDescending(s => s.StartedAt).ToList();
+
+    /// <summary>
+    /// Local TCP target for a WebSocket-proxied output (see <see cref="WebSocketProxiedOutputs"/>):
+    /// the session's host-forwarded port on loopback — slirp hostfwd binds the IPv4 wildcard,
+    /// so 127.0.0.1 reaches it. False for unknown outputs/sessions.
+    /// </summary>
+    public bool TryGetWebSocketProxyTarget(string sessionId, string outputId, out string host, out int port)
+    {
+        host = string.Empty;
+        port = 0;
+        if (!WebSocketProxiedOutputs.TryGetValue(outputId, out var index))
+        {
+            return false;
+        }
+
+        if (!_sessions.TryGetValue(sessionId, out var active) || index >= active.Ports.Count)
+        {
+            return false;
+        }
+
+        host = "127.0.0.1";
+        port = active.Ports[index];
+        return true;
+    }
 
     /// <summary>Kills all session processes and removes their ephemeral overlays — the station is shutting down.</summary>
     public void Dispose()
