@@ -1,0 +1,10 @@
+Emulation Station is the local backend for the Emulation Station UI and the gRPC
+agent used by tms-backend to manage game and kiosk packages on a game machine.
+
+It registers itself with tms-backend, receives game and kiosk packages over gRPC,
+stores them on local disk, and serves the local library over HTTP. Stream sessions
+are launched as QEMU virtual machines with per-session disk overlays, host port
+forwards for Sunshine/RDP, and an optional view-only VNC WebSocket console.
+
+The station is offline-capable: once packages are downloaded it keeps working
+without internet access, and JWT verification keys are cached locally.

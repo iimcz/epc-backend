@@ -50,6 +50,11 @@ dotnet publish -c Release -r linux-x64 --self-contained true -o publish/linux-x6
 sudo mkdir -p /opt/emulation-station
 sudo cp -r publish/linux-x64/* /opt/emulation-station/
 sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relative)
+
+# Distribution packages (deb + rpm from one shared payload, see packaging/README.md;
+# MSBuild targets in emulation-station.csproj wrapping the standalone packaging/build.sh):
+dotnet msbuild -t:PackageDeb                  # needs dpkg-deb
+dotnet msbuild -t:PackageRpm                  # needs rpmbuild
 ```
 
 ## Layout
@@ -89,6 +94,12 @@ sudo /opt/emulation-station/emulation-station   # data goes to ./data (cwd-relat
   - `TmsBackendOptions.cs` — registration config
   - `GrpcServerOptions.cs` — gRPC port
   - `AuthOptions.cs` — auth mode (`None`/`Jwt`) + JWT validation settings
+- `packaging/` — distribution packaging; one staged payload wrapped as deb or rpm:
+  - `package.env` — shared metadata (name, maintainer, deps) and install paths
+  - `build.sh` — publish → stage → `dpkg-deb` / `rpmbuild` (standalone script; also wrapped by the `Package*` MSBuild targets in `emulation-station.csproj`)
+  - `emulation-station.service` / `emulation-station.env` — systemd unit + site conffile
+  - `scripts/` — preinst/postinst/prerm/postrm maintainer scripts, shared by both formats
+  - `deb/control.in`, `rpm/emulation-station.spec.in` — format-specific metadata templates
 
 ## Data directory layout
 
@@ -218,7 +229,11 @@ State kinds: `DOWNLOADING`, `WAITING_FOR_DEPENDENCIES`, `READY` (games);
   `AudioDriver=pa` to also play audio on the host.
 - **Self-contained publish** bundles the .NET runtime — no `dotnet` install needed on
   the target machine.
-- **Distribution:** install to `/opt/emulation-station` (primary), AppImage/Flatpak later.
+- **Distribution:** `.deb` and `.rpm` from `packaging/` (one payload + one systemd unit,
+  format-specific metadata only). Installs to `/opt/emulation-station`, service user
+  `emulation-station`, unit `emulation-station.service`, config in
+  `/etc/emulation-station/emulation-station.env`, state in `/opt/emulation-station/data`.
+  AppImage/Flatpak later.
   All cache and downloaded files go into the data directory under the install folder.
 
 ## Configuration

@@ -36,6 +36,24 @@ sudo ./emulation-station
 
 The binary is self-contained — no .NET runtime install needed on the target.
 
+## Distribution packages (.deb / .rpm)
+
+```sh
+dotnet msbuild -t:PackageDeb                  # → packaging/dist/*.deb  (needs dpkg-deb)
+dotnet msbuild -t:PackageRpm                  # → packaging/dist/*.rpm  (needs rpmbuild)
+dotnet msbuild -t:Package                     # both, from a single publish
+```
+
+The packaging scripts are also runnable standalone: `./packaging/build.sh deb|rpm|both|publish|clean`.
+
+Both formats are generated from the same staged payload and the same systemd
+unit/maintainer scripts, so switching between them only changes the metadata
+wrapping — no duplicated install layout. The packages install the app to
+`/opt/emulation-station`, run it as the unprivileged `emulation-station` user
+under systemd, and keep site configuration in
+`/etc/emulation-station/emulation-station.env`. See `packaging/README.md` for
+the full layout, versions, and upgrades.
+
 ## Configuration
 
 Edit `appsettings.json` or use environment variables:
@@ -45,6 +63,6 @@ Edit `appsettings.json` or use environment variables:
 - `TmsBackend__BaseUrl` — tms-backend URL
 - `TmsBackend__RegistrationSecret` — shared secret (must match tms-backend)
 - `TmsBackend__AutoRegister` — set `false` to run offline
-- `Auth__AdminPin` — PIN for the UI (empty = no auth, dev only)
+- `Auth__Mode` — `None` (loginless) or `Jwt` (validate tms-backend tokens)
 
 See `AGENTS.md` for full documentation.

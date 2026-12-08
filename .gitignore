@@ -430,3 +430,11 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Packaging output (see packaging/README.md)
+packaging/build/
+packaging/dist/
+!packaging/*.env
+
+# Local runtime data
+data/

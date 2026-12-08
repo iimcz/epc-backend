@@ -1,0 +1,12 @@
+Package: ${PKG_NAME}
+Version: ${VERSION}-${REVISION}
+Architecture: ${DEB_ARCH}
+Maintainer: ${PKG_MAINTAINER}
+Installed-Size: ${DEB_INSTALLED_SIZE}
+Depends: ${DEB_DEPENDS}
+Recommends: ${DEB_RECOMMENDS}
+Section: ${DEB_SECTION}
+Priority: ${DEB_PRIORITY}
+Homepage: ${PKG_HOMEPAGE}
+Description: ${PKG_SUMMARY}
+${DEB_LONG_DESCRIPTION}

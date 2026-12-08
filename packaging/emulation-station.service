@@ -1,0 +1,68 @@
+[Unit]
+Description=Emulation Station backend (local streaming + TMS agent)
+After=network-online.target local-fs.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=emulation-station
+Group=emulation-station
+# Needed for /dev/kvm (root:kvm 0660); the pre-install script puts the service
+# user in this group and creates the group if the machine has none yet.
+SupplementaryGroups=kvm
+
+# Relative Station:DataDirectory paths resolve against the working directory,
+# so the shipped default ("data") ends up in /opt/emulation-station/data.
+WorkingDirectory=/opt/emulation-station
+ExecStart=/opt/emulation-station/emulation-station
+
+# Load appsettings.json from the install directory regardless of the caller's cwd
+# (e.g. when the /usr/bin symlink is used interactively).
+Environment=ASPNETCORE_CONTENTROOT=/opt/emulation-station
+
+# Site configuration, read by systemd and then by the app as ASP.NET Core
+# configuration (Section__Key=value). The leading '-' tolerates the file's absence.
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=DOTNET_NOLOGO=1
+EnvironmentFile=-/etc/emulation-station/emulation-station.env
+
+Restart=always
+RestartSec=5s
+# SIGTERM goes to the app only, which stops its QEMU children itself; anything
+# left over is SIGKILLed with the rest of the cgroup afterwards.
+KillMode=mixed
+TimeoutStopSec=30s
+
+SyslogIdentifier=emulation-station
+StandardOutput=journal
+StandardError=journal
+
+# ── Hardening ───────────────────────────────────────────────────────────────
+# /usr, /boot and /etc are read-only; /opt stays writable because the station's
+# data directory lives there.
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LimitNOFILE=65536
+
+# To lock the filesystem down further, use these and adjust ReadWritePaths if
+# Station__DataDirectory is moved outside /opt/emulation-station:
+#ProtectSystem=strict
+#ReadWritePaths=/opt/emulation-station/data
+#
+# MemoryDenyWriteExecute is deliberately not set: it breaks the .NET JIT and
+# QEMU's TCG accelerator. DevicePolicy=closed is also left alone so PCI
+# passthrough (/dev/vfio/*) and VNC keep working.
+
+[Install]
+WantedBy=multi-user.target

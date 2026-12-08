@@ -12,6 +12,11 @@
          `dotnet run` on Windows/macOS uses the host RID for development. -->
     <PublishSelfContained Condition="'$(RuntimeIdentifier)' != ''">true</PublishSelfContained>
     <InvariantGlobalization>true</InvariantGlobalization>
+
+    <!-- Keep runtime state and build/packaging output out of the default source globs.
+         The Web SDK treats "**/*.json" as content, which would otherwise publish the
+         station's data/ directory (packages, station.json) into the app payload. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);data/**;packaging/**;publish/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -29,5 +34,29 @@
     <!-- JWT bearer auth: validates tokens issued by tms-backend using its public key (JWKS). -->
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.12" />
   </ItemGroup>
+
+  <!-- Distribution packaging entry points (see packaging/README.md). Run with
+       `dotnet msbuild -t:PackageDeb` etc.; each target shells out to the standalone
+       packaging/build.sh, which can also be run directly (./packaging/build.sh deb). -->
+  <!-- Stage a self-contained linux-x64 publish under packaging/build/stage. -->
+  <Target Name="PackagePublish">
+    <Exec Command="./packaging/build.sh publish" />
+  </Target>
+  <!-- Build the .deb (needs dpkg-deb) into packaging/dist. -->
+  <Target Name="PackageDeb">
+    <Exec Command="./packaging/build.sh deb" />
+  </Target>
+  <!-- Build the .rpm (needs rpmbuild) into packaging/dist. -->
+  <Target Name="PackageRpm">
+    <Exec Command="./packaging/build.sh rpm" />
+  </Target>
+  <!-- Build both .deb and .rpm from a single publish. -->
+  <Target Name="Package">
+    <Exec Command="./packaging/build.sh both" />
+  </Target>
+  <!-- Remove packaging/build and packaging/dist. -->
+  <Target Name="PackageClean">
+    <Exec Command="./packaging/build.sh clean" />
+  </Target>
 
 </Project>
