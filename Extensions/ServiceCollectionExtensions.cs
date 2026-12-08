@@ -27,6 +27,18 @@ public static class ServiceCollectionExtensions
                     .Bind(configuration.GetSection(QemuOptions.SectionName))
                     .ValidateDataAnnotations();
                 services.AddHttpClient();
+                // Client for the Sunshine REST API inside session VMs: HTTPS with Sunshine's
+                // self-signed cert, and a generous timeout — POST /api/pin blocks while
+                // Sunshine waits for the Moonlight client to complete the pairing handshake.
+                services.AddHttpClient(Services.LocalEmulationBackend.SunshineHttpClientName, client =>
+                    {
+                        client.Timeout = TimeSpan.FromSeconds(60);
+                    })
+                    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+                    {
+                        ServerCertificateCustomValidationCallback =
+                            HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
+                    });
                 services.AddSingleton<Storage.LocalPackageStore>();
                 services.AddSingleton<Storage.IPackageStore>(sp => sp.GetRequiredService<Storage.LocalPackageStore>());
                 services.AddSingleton<Services.Qemu.QemuLauncher>();

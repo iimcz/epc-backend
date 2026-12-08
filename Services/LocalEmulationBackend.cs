@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using emulation_station.Options;
@@ -24,6 +26,7 @@ public sealed class LocalEmulationBackend(
     QemuLauncher qemuLauncher,
     QemuImageService imageService,
     HostPortPool portPool,
+    IHttpClientFactory httpClientFactory,
     ILogger<LocalEmulationBackend> logger) : IEmulationBackend, IDisposable
 {
     /// <summary>Drive id under which the game disk is attached.</summary>
@@ -38,11 +41,17 @@ public sealed class LocalEmulationBackend(
     /// </summary>
     private const string AudioDeviceId = "audio0";
 
+    /// <summary>Name of the configured <see cref="IHttpClientFactory"/> client used to reach the Sunshine API.</summary>
+    public const string SunshineHttpClientName = "sunshine";
+
     // Well-known guest ports — the images run RDP/Sunshine on these; the host side of each
     // forward is per-session, allocated from the host port pool.
     private const int GuestRdpPort = 3389;
     private const int GuestSunshinePort = 47989;
-    private const int GuestSunshineApiPort = 47984;
+    // The Sunshine REST API (POST /api/pin, GET /api/pin, …) is served by Sunshine's web
+    // server (confighttp) on base port + 1 — HTTPS only, with a self-signed cert. The base
+    // port's -5 offset (47984) is the nvhttp Moonlight-protocol port and has no /api routes.
+    private const int GuestSunshineApiPort = 47990;
 
     /// <summary>Index into the per-session port allocation for each forward (one pool serves all).</summary>
     private const int RdpPortIndex = 0;
@@ -341,19 +350,149 @@ public sealed class LocalEmulationBackend(
         return Task.FromResult(true);
     }
 
-    public Task<string?> SendSessionCommandAsync(string sessionId, string command, CancellationToken ct = default)
+    public async Task<string?> SendSessionCommandAsync(string sessionId, string command, CancellationToken ct = default)
     {
-        if (!_sessions.TryGetValue(sessionId, out _))
+        if (!_sessions.TryGetValue(sessionId, out var active))
         {
-            return Task.FromResult<string?>(null);
+            return null;
         }
 
-        // No commands are implemented yet (pair forwarding needs the Sunshine API
-        // credentials and a booted image). Unknown commands get a synthesized error object.
-        logger.LogWarning("Unknown session command for {SessionId}: {Command}", sessionId, command);
-        return Task.FromResult<string?>(
-            """{"error":{"code":"unknown_command","message":"This backend does not implement the command."}}""");
+        string? type;
+        string? pin;
+        try
+        {
+            using var doc = JsonDocument.Parse(command);
+            type = doc.RootElement.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+                ? t.GetString()
+                : null;
+            pin = doc.RootElement.TryGetProperty("pin", out var p) && p.ValueKind == JsonValueKind.String
+                ? p.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return CommandError("invalid_command", "The command must be a JSON object.");
+        }
+
+        return type switch
+        {
+            "pair" => await ForwardPairPinAsync(active, pin, ct),
+            _ => CommandError("unknown_command", "This backend does not implement the command."),
+        };
     }
+
+    /// <summary>
+    /// Forwards a pairing PIN to the Sunshine instance inside the session's VM.
+    /// The frontend sends { "type": "pair", "pin": "1234" }; Sunshine's REST API expects
+    /// POST /api/pin with { "pairing_id", "pin", "name" } — the pairing_id comes from the
+    /// pending pairing the Moonlight client opened (GET /api/pin). The API is HTTPS with a
+    /// self-signed cert and HTTP basic auth (LocalEmulation:SunshineUsername/Password);
+    /// non-browser requests without Origin/Referer headers are exempt from Sunshine's CSRF
+    /// check. Sunshine's JSON response (e.g. {"status":true}) is returned verbatim.
+    /// </summary>
+    private async Task<string> ForwardPairPinAsync(ActiveSession active, string? pin, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(pin) || pin.Length != 4 || !pin.All(char.IsDigit))
+        {
+            return CommandError("invalid_pin", "A pair command needs a 4-digit numeric \"pin\".");
+        }
+
+        var opts = options.Value;
+        if (string.IsNullOrWhiteSpace(opts.SunshineUsername) || string.IsNullOrWhiteSpace(opts.SunshinePassword))
+        {
+            return CommandError(
+                "sunshine_not_configured",
+                $"Set {LocalEmulationOptions.SectionName}:SunshineUsername and :SunshinePassword to the Sunshine web UI credentials.");
+        }
+
+        // The hostfwd binds all host interfaces, so the backend reaches the guest's Sunshine
+        // API through loopback on this session's allocated host port.
+        var baseUrl = $"https://127.0.0.1:{active.Ports[SunshineApiPortIndex]}";
+        var client = httpClientFactory.CreateClient(SunshineHttpClientName);
+        var auth = new AuthenticationHeaderValue(
+            "Basic",
+            Convert.ToBase64String(Encoding.UTF8.GetBytes($"{opts.SunshineUsername}:{opts.SunshinePassword}")));
+
+        try
+        {
+            // Find the pending pairing this PIN is for (the Moonlight client initiated it).
+            using var listRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/pin");
+            listRequest.Headers.Authorization = auth;
+            using var listResponse = await client.SendAsync(listRequest, ct);
+            var listBody = await listResponse.Content.ReadAsStringAsync(ct);
+            if (!listResponse.IsSuccessStatusCode)
+            {
+                return CommandError(
+                    "sunshine_error",
+                    $"Sunshine GET /api/pin failed with {(int)listResponse.StatusCode}: {listBody}");
+            }
+
+            string? pairingId = null;
+            string? clientName = null;
+            using (var doc = JsonDocument.Parse(listBody))
+            {
+                if (doc.RootElement.TryGetProperty("pairings", out var pairings)
+                    && pairings.ValueKind == JsonValueKind.Array
+                    && pairings.GetArrayLength() > 0)
+                {
+                    var first = pairings[0];
+                    if (first.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
+                    {
+                        pairingId = id.GetString();
+                    }
+                    if (first.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String)
+                    {
+                        clientName = name.GetString();
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(pairingId))
+            {
+                return CommandError(
+                    "no_pending_pairing",
+                    "Sunshine has no pending pairing waiting for a PIN — start pairing from the Moonlight client first.");
+            }
+
+            var payload = JsonSerializer.Serialize(new
+            {
+                pairing_id = pairingId,
+                pin,
+                name = string.IsNullOrWhiteSpace(clientName) ? "emulation-station" : clientName,
+            });
+            using var pinRequest = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/pin")
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+            };
+            pinRequest.Headers.Authorization = auth;
+            using var pinResponse = await client.SendAsync(pinRequest, ct);
+            var pinBody = await pinResponse.Content.ReadAsStringAsync(ct);
+            if (!pinResponse.IsSuccessStatusCode)
+            {
+                return CommandError(
+                    "sunshine_error",
+                    $"Sunshine POST /api/pin failed with {(int)pinResponse.StatusCode}: {pinBody}");
+            }
+
+            logger.LogInformation(
+                "Forwarded pairing PIN to Sunshine for session {SessionId} ({GameId}), pairing {PairingId}: {Response}",
+                active.Session.Id, active.Session.GameId, pairingId, pinBody);
+            return pinBody;
+        }
+        catch (HttpRequestException ex)
+        {
+            logger.LogWarning(ex, "Sunshine API unreachable for session {SessionId}", active.Session.Id);
+            return CommandError("sunshine_unreachable", $"The Sunshine API in session {active.Session.Id} did not answer: {ex.Message}");
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return CommandError("sunshine_timeout", "The Sunshine API did not answer in time (the VM may still be booting).");
+        }
+    }
+
+    /// <summary>Synthesized error object for commands the session/backend can't serve (see <see cref="IEmulationBackend.SendSessionCommandAsync"/>).</summary>
+    private static string CommandError(string code, string message) =>
+        JsonSerializer.Serialize(new { error = new { code, message } });
 
     public StreamSession? GetSession(string sessionId) =>
         _sessions.TryGetValue(sessionId, out var active) ? active.Session : null;

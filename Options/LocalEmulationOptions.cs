@@ -18,8 +18,8 @@ public sealed class LocalEmulationOptions
     public string StreamHost { get; set; } = string.Empty;
 
     /// <summary>
-    /// Sunshine API credentials (for forwarding pairing PINs). Used once the pair
-    /// command lands (rest of Phase 3).
+    /// Sunshine web UI credentials (basic auth for the REST API inside session VMs,
+    /// used to forward pairing PINs via POST /api/pin).
     /// </summary>
     public string SunshineUsername { get; set; } = string.Empty;
 
