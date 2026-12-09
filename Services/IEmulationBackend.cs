@@ -36,6 +36,7 @@ public interface IEmulationBackend
     /// </summary>
     Task<string?> SendSessionCommandAsync(string sessionId, string command, CancellationToken ct = default);
 
+    /// <summary>Returns the active session with that id, or null when no such session exists.</summary>
     StreamSession? GetSession(string sessionId);
 
     /// <summary>All active sessions, ordered by StartedAt, newest first.</summary>

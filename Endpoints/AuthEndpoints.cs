@@ -12,6 +12,7 @@ namespace emulation_station.Endpoints;
 /// </summary>
 public static class AuthEndpoints
 {
+    /// <summary>Maps GET /api/auth/me — the current auth mode and the caller's roles.</summary>
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/auth").WithTags("Auth");
@@ -19,6 +20,7 @@ public static class AuthEndpoints
         return app;
     }
 
+    /// <summary>Response of /api/auth/me.</summary>
     public sealed record MeDto(string AuthMode, IReadOnlyList<string> Roles);
 
     private static IResult MeAsync(HttpContext httpContext, IOptions<AuthOptions> authOptions)

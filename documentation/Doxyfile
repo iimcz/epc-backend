@@ -1,0 +1,33 @@
+# Doxygen configuration for the emulation-station code documentation PDF.
+# Run via `dotnet msbuild -t:GenerateDocsPdf` (see emulation-station.csproj), which executes
+# doxygen in this directory and then compiles documentation/output/latex into a PDF.
+
+PROJECT_NAME           = "Emulation Station"
+PROJECT_BRIEF          = "Local backend for emulation-station-ui and gRPC agent for tms-backend"
+PROJECT_NUMBER         = 
+OUTPUT_DIRECTORY       = output
+USE_MDFILE_AS_MAINPAGE = ../README.md
+
+# Scan the whole project (run from documentation/), skipping build output and tooling dirs.
+INPUT            = ..
+# Show project-relative file names in the PDF (e.g. "Services/StreamSession.cs"),
+# not absolute paths.
+FULL_PATH_NAMES  = NO
+STRIP_FROM_PATH  = ..
+FILE_PATTERNS    = *.cs *.md
+RECURSIVE        = YES
+EXCLUDE_PATTERNS = */bin/* */obj/* */data/* */packaging/* */publish/* */documentation/* */.git/*
+EXCLUDE          = ../AGENTS.md
+
+# Complete API reference: document all public members, with the XML doc comments as text.
+EXTRACT_ALL      = YES
+EXTRACT_PRIVATE  = NO
+EXTRACT_STATIC   = YES
+
+# PDF via LaTeX (pdflatex), no HTML needed.
+GENERATE_HTML    = NO
+GENERATE_LATEX   = YES
+LATEX_OUTPUT     = latex
+USE_PDFLATEX     = YES
+LATEX_BATCHMODE  = YES
+LATEX_HIDE_INDICES = YES

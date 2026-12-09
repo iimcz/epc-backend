@@ -16,6 +16,7 @@ namespace emulation_station.Endpoints;
 /// </summary>
 public static class StreamEndpoints
 {
+    /// <summary>Maps the /api/stream routes: start/stop/list/get sessions, commands, ping, and the WebSocket proxy.</summary>
     public static IEndpointRouteBuilder MapStreamEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/stream").WithTags("Stream");
@@ -33,14 +34,17 @@ public static class StreamEndpoints
         return app;
     }
 
+    /// <summary>Request body of POST /api/stream.</summary>
     public sealed record StartStreamRequest(string GameId);
 
+    /// <summary>API view of a <see cref="StreamOutput"/>.</summary>
     public sealed record StreamOutputDto(
         string Id,
         string DisplayName,
         IReadOnlyDictionary<string, string> ConnectionInfo,
         bool RequiresPinPairing);
 
+    /// <summary>API view of a <see cref="StreamSession"/>.</summary>
     public sealed record StreamStatusDto(
         string Id,
         string GameId,

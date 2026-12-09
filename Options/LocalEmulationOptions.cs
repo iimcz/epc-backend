@@ -8,6 +8,7 @@ namespace emulation_station.Options;
 /// </summary>
 public sealed class LocalEmulationOptions
 {
+    /// <summary>Configuration section path.</summary>
     public const string SectionName = "LocalEmulation";
 
     /// <summary>

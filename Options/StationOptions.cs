@@ -2,8 +2,10 @@ using System.ComponentModel.DataAnnotations;
 
 namespace emulation_station.Options;
 
+/// <summary>Station-wide settings (bound to "Station").</summary>
 public sealed class StationOptions
 {
+    /// <summary>Configuration section path.</summary>
     public const string SectionName = "Station";
 
     /// <summary>

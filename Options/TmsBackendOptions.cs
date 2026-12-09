@@ -2,8 +2,10 @@ using System.ComponentModel.DataAnnotations;
 
 namespace emulation_station.Options;
 
+/// <summary>tms-backend connection settings (bound to "TmsBackend").</summary>
 public sealed class TmsBackendOptions
 {
+    /// <summary>Configuration section path.</summary>
     public const string SectionName = "TmsBackend";
 
     /// <summary>Base URL of the tms-backend instance to register with and receive commands from.</summary>

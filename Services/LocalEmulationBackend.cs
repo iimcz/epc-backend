@@ -96,8 +96,10 @@ public sealed class LocalEmulationBackend(
     private string SessionsDirectory =>
         Path.Combine(Path.GetFullPath(stationOptions.Value.DataDirectory), "sessions");
 
+    /// <inheritdoc/>
     public bool IsSupported => OperatingSystem.IsLinux();
 
+    /// <inheritdoc/>
     public Task InitializeAsync(CancellationToken ct = default)
     {
         // Sessions and their QEMU processes don't survive a restart, so per-session overlays
@@ -120,6 +122,7 @@ public sealed class LocalEmulationBackend(
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc/>
     public async Task<StreamSession?> StartSessionAsync(string gameId, PackageRecord package, CancellationToken ct = default)
     {
         if (!IsSupported)
@@ -337,6 +340,7 @@ public sealed class LocalEmulationBackend(
         return session;
     }
 
+    /// <inheritdoc/>
     public Task<bool> StopSessionAsync(string sessionId, CancellationToken ct = default)
     {
         if (!_sessions.TryRemove(sessionId, out var active))
@@ -350,6 +354,7 @@ public sealed class LocalEmulationBackend(
         return Task.FromResult(true);
     }
 
+    /// <inheritdoc/>
     public async Task<string?> SendSessionCommandAsync(string sessionId, string command, CancellationToken ct = default)
     {
         if (!_sessions.TryGetValue(sessionId, out var active))
@@ -494,9 +499,11 @@ public sealed class LocalEmulationBackend(
     private static string CommandError(string code, string message) =>
         JsonSerializer.Serialize(new { error = new { code, message } });
 
+    /// <inheritdoc/>
     public StreamSession? GetSession(string sessionId) =>
         _sessions.TryGetValue(sessionId, out var active) ? active.Session : null;
 
+    /// <inheritdoc/>
     public IReadOnlyList<StreamSession> ListSessions() =>
         _sessions.Values.Select(a => a.Session).OrderByDescending(s => s.StartedAt).ToList();
 

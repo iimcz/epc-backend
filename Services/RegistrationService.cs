@@ -24,6 +24,7 @@ public sealed class RegistrationService(
 {
     private CancellationTokenSource? _cts;
 
+    /// <summary>Starts the background registration retry loop (unless AutoRegister is off).</summary>
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         if (!tmsOptions.Value.AutoRegister)
@@ -36,6 +37,7 @@ public sealed class RegistrationService(
         _ = RegisterLoopAsync(_cts.Token);
     }
 
+    /// <summary>Cancels the registration retry loop.</summary>
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _cts?.Cancel();

@@ -13,6 +13,7 @@ namespace emulation_station.Endpoints;
 /// </summary>
 public static class GameEndpoints
 {
+    /// <summary>Maps the game library routes: GET /api/games and GET /api/games/{id}.</summary>
     public static IEndpointRouteBuilder MapGameEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/games").WithTags("Games");
@@ -23,6 +24,7 @@ public static class GameEndpoints
         return app;
     }
 
+    /// <summary>API view of a package record.</summary>
     public sealed record GameDto(
         string Id,
         string Name,

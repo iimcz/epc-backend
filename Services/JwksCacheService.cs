@@ -45,6 +45,7 @@ public sealed class JwksCacheService : IHostedService
     public IEnumerable<SecurityKey> GetSigningKeys() =>
         _currentJwks?.GetSigningKeys() ?? Enumerable.Empty<SecurityKey>();
 
+    /// <summary>Fetches JWKS once, then refreshes it on a background timer.</summary>
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         await RefreshAsync(cancellationToken);
@@ -56,6 +57,7 @@ public sealed class JwksCacheService : IHostedService
             RefreshInterval);
     }
 
+    /// <summary>Stops the background refresh timer.</summary>
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _refreshTimer?.Dispose();

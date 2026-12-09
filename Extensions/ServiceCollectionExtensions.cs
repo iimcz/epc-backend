@@ -2,6 +2,7 @@ using emulation_station.Options;
 
 namespace emulation_station.Extensions;
 
+/// <summary>DI registration for the station's services, options, backends, and the gRPC agent.</summary>
 public static class ServiceCollectionExtensions
 {
     /// <summary>

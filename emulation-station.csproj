@@ -16,7 +16,7 @@
     <!-- Keep runtime state and build/packaging output out of the default source globs.
          The Web SDK treats "**/*.json" as content, which would otherwise publish the
          station's data/ directory (packages, station.json) into the app payload. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);data/**;packaging/**;publish/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);data/**;packaging/**;publish/**;documentation/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -57,6 +57,18 @@
   <!-- Remove packaging/build and packaging/dist. -->
   <Target Name="PackageClean">
     <Exec Command="./packaging/build.sh clean" />
+  </Target>
+
+  <!-- Generate the code documentation PDF from the XML doc comments:
+       documentation/emulation-station-code-docs.pdf. Uses Doxygen + LaTeX (pdflatex) —
+       install e.g. `sudo apt install doxygen make texlive-latex-base texlive-latex-recommended
+       texlive-latex-extra texlive-fonts-recommended`. Run with `dotnet msbuild -t:GenerateDocsPdf`. -->
+  <Target Name="GenerateDocsPdf">
+    <!-- IgnoreStandardErrorWarningFormat: doxygen/pdflatex print warnings on stderr that
+         MSBuild would otherwise parse as build errors. -->
+    <Exec Command="doxygen Doxyfile" WorkingDirectory="documentation" IgnoreStandardErrorWarningFormat="true" />
+    <Exec Command="make -C documentation/output/latex" IgnoreStandardErrorWarningFormat="true" />
+    <Exec Command="cp documentation/output/latex/refman.pdf documentation/emulation-station-code-docs.pdf" />
   </Target>
 
 </Project>

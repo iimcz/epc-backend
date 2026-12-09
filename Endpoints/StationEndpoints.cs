@@ -13,6 +13,7 @@ namespace emulation_station.Endpoints;
 /// </summary>
 public static class StationEndpoints
 {
+    /// <summary>Maps GET /api/station/health (anonymous) and GET /api/station/info.</summary>
     public static IEndpointRouteBuilder MapStationEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/station").WithTags("Station");
@@ -23,8 +24,10 @@ public static class StationEndpoints
         return app;
     }
 
+    /// <summary>Response of /api/station/health.</summary>
     public sealed record HealthDto(string Status, DateTimeOffset Timestamp);
 
+    /// <summary>Response of /api/station/info.</summary>
     public sealed record StationInfoDto(
         string DeviceId,
         string DataDirectory,

@@ -438,3 +438,7 @@ packaging/dist/
 
 # Local runtime data
 data/
+
+# Documentation generated files
+documentation/output
+documentation/*.pdf

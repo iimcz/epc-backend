@@ -34,8 +34,10 @@ public sealed class QemuProcess : IDisposable
     /// <summary>Raised when the process exits (on a thread-pool thread).</summary>
     public event EventHandler? Exited;
 
+    /// <summary>OS process id of the QEMU process.</summary>
     public int ProcessId => _process.Id;
 
+    /// <summary>True once the process has exited.</summary>
     public bool HasExited => _exitCode.HasValue;
 
     /// <summary>Process exit code, or null while the process is running.</summary>
@@ -49,6 +51,7 @@ public sealed class QemuProcess : IDisposable
         _process.BeginErrorReadLine();
     }
 
+    /// <summary>Completes when the process exits.</summary>
     public Task WaitForExitAsync(CancellationToken ct = default) => _process.WaitForExitAsync(ct);
 
     /// <summary>Kills the process (and its process tree). No-op when it already exited.</summary>

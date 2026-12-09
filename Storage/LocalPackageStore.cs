@@ -67,6 +67,10 @@ public sealed class LocalPackageStore : IPackageStore
 
     // ── Station-level state ──────────────────────────────────────────────
 
+    /// <summary>
+    /// Returns the configured device id, or loads/creates a stable one (persisted in
+    /// station.json, derived from the machine name) when none is configured.
+    /// </summary>
     public async Task<string> GetOrCreateDeviceIdAsync(string configuredDeviceId, CancellationToken ct = default)
     {
         if (!string.IsNullOrWhiteSpace(configuredDeviceId))
@@ -103,6 +107,7 @@ public sealed class LocalPackageStore : IPackageStore
 
     // ── Package (game) CRUD ──────────────────────────────────────────────
 
+    /// <inheritdoc/>
     public async Task LoadAsync(CancellationToken ct = default)
     {
         await _lock.WaitAsync(ct);
@@ -144,12 +149,15 @@ public sealed class LocalPackageStore : IPackageStore
         }
     }
 
+    /// <inheritdoc/>
     public IReadOnlyList<PackageRecord> ListPackages() =>
         _packages.Values.OrderBy(p => p.Id, StringComparer.Ordinal).ToList();
 
+    /// <inheritdoc/>
     public PackageRecord? GetPackage(string id) =>
         _packages.TryGetValue(id, out var record) ? record : null;
 
+    /// <inheritdoc/>
     public async Task<PackageRecord> UpsertPackageAsync(PackageRecord record, CancellationToken ct = default)
     {
         await _lock.WaitAsync(ct);
@@ -166,6 +174,7 @@ public sealed class LocalPackageStore : IPackageStore
         }
     }
 
+    /// <inheritdoc/>
     public async Task<bool> DeletePackageAsync(string id, CancellationToken ct = default)
     {
         await _lock.WaitAsync(ct);
@@ -202,12 +211,15 @@ public sealed class LocalPackageStore : IPackageStore
 
     // ── Kiosk CRUD ───────────────────────────────────────────────────────
 
+    /// <inheritdoc/>
     public IReadOnlyList<KioskRecord> ListKiosks() =>
         _kiosks.Values.OrderBy(k => k.Id, StringComparer.Ordinal).ToList();
 
+    /// <inheritdoc/>
     public KioskRecord? GetKiosk(string id) =>
         _kiosks.TryGetValue(id, out var record) ? record : null;
 
+    /// <inheritdoc/>
     public async Task<KioskRecord> UpsertKioskAsync(KioskRecord record, CancellationToken ct = default)
     {
         await _lock.WaitAsync(ct);
@@ -224,6 +236,7 @@ public sealed class LocalPackageStore : IPackageStore
         }
     }
 
+    /// <inheritdoc/>
     public async Task<bool> DeleteKioskAsync(string id, CancellationToken ct = default)
     {
         await _lock.WaitAsync(ct);

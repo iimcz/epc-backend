@@ -21,11 +21,13 @@ public sealed class TmsAgentService(
     PackageManager packageManager,
     ILogger<TmsAgentService> logger) : TmsAgent.TmsAgentBase
 {
+    /// <summary>Health check — always succeeds.</summary>
     public override Task<Empty> ping(Empty request, ServerCallContext context)
     {
         return Task.FromResult(new Empty());
     }
 
+    /// <summary>Imports (or updates) a game package; the download runs in the background.</summary>
     public override async Task<ImportResponse> import_game(
         ImportGameRequest request,
         ServerCallContext context)
@@ -54,6 +56,7 @@ public sealed class TmsAgentService(
         return new ImportResponse { Code = ImportErrorCode.ImportOk };
     }
 
+    /// <summary>Imports (or updates) a kiosk; the download runs in the background.</summary>
     public override async Task<ImportResponse> import_kiosk(
         ImportKioskRequest request,
         ServerCallContext context)
@@ -73,6 +76,7 @@ public sealed class TmsAgentService(
         return new ImportResponse { Code = ImportErrorCode.ImportOk };
     }
 
+    /// <summary>Deletes a game package (matched by the id field of the supplied game JSON).</summary>
     public override async Task<DeleteResponse> delete_game(
         DeleteGameRequest request,
         ServerCallContext context)
@@ -93,6 +97,7 @@ public sealed class TmsAgentService(
         };
     }
 
+    /// <summary>Deletes a kiosk by id.</summary>
     public override async Task<DeleteResponse> delete_kiosk(
         DeleteKioskRequest request,
         ServerCallContext context)
@@ -106,6 +111,7 @@ public sealed class TmsAgentService(
         };
     }
 
+    /// <summary>Lists all game packages with their state and download progress.</summary>
     public override Task<ListMetaGameResponse> list_meta_game(
         Empty request,
         ServerCallContext context)
@@ -132,6 +138,7 @@ public sealed class TmsAgentService(
         return Task.FromResult(response);
     }
 
+    /// <summary>Lists all kiosks with their state and download progress.</summary>
     public override Task<ListMetaKioskResponse> list_meta_kiosk(
         Empty request,
         ServerCallContext context)

@@ -24,15 +24,25 @@ public sealed class QemuInstanceConfig
     private string? _audioBackendId;
     private string? _audioBackendDriver;
 
+    /// <summary>QEMU binary to run (resolved via PATH when a bare name).</summary>
     public string BinaryPath { get; private set; } = "qemu-system-x86_64";
+    /// <summary>Machine type (-machine).</summary>
     public string? MachineType { get; private set; } = "q35";
+    /// <summary>Accelerator (-accel), e.g. "kvm" or "tcg".</summary>
     public string? Accelerator { get; private set; } = "kvm";
+    /// <summary>CPU model (-cpu), e.g. "host".</summary>
     public string? CpuModel { get; private set; } = "host";
+    /// <summary>Guest RAM in MiB (-m).</summary>
     public int MemoryMb { get; private set; } = 4096;
+    /// <summary>Guest vCPU count (-smp).</summary>
     public int CpuCores { get; private set; } = 4;
+    /// <summary>Display backend (-display), e.g. "none".</summary>
     public string? Display { get; private set; } = "none";
+    /// <summary>Boot order (-boot order=…), e.g. "c".</summary>
     public string? BootOrder { get; private set; } = "c";
+    /// <summary>Instance name (-name).</summary>
     public string? Name { get; private set; }
+    /// <summary>Emulated graphics device (-device …).</summary>
     public string? GraphicsDevice { get; private set; }
 
     private sealed record DriveSpec(string Id, string Path, string Format, bool ReadOnly, bool Removable);
@@ -55,6 +65,7 @@ public sealed class QemuInstanceConfig
 
     // ── Machine / resources ──────────────────────────────────────────────
 
+    /// <summary>Sets the QEMU binary to run.</summary>
     public QemuInstanceConfig WithBinaryPath(string binaryPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(binaryPath);

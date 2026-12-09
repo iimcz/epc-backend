@@ -13,8 +13,10 @@ public enum AuthMode
     Jwt,
 }
 
+/// <summary>Authentication settings for the HTTP API (bound to "Auth").</summary>
 public sealed class AuthOptions
 {
+    /// <summary>Configuration section path.</summary>
     public const string SectionName = "Auth";
 
     /// <summary>Feature flag toggling between loginless and JWT-based auth.</summary>

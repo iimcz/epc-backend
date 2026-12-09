@@ -18,6 +18,7 @@ public sealed record PackageRecord
     /// <summary>Roles allowed to play this package (from the import request).</summary>
     public IReadOnlyList<string> AllowedRoles { get; init; } = [];
 
+    /// <summary>Current lifecycle state (download progress / readiness).</summary>
     public PackageStateKind State { get; set; } = PackageStateKind.Downloading;
 
     /// <summary>Download progress 0-100, only meaningful while State == Downloading.</summary>
@@ -43,17 +44,22 @@ public sealed record PackageRecord
 /// </summary>
 public sealed record KioskRecord
 {
+    /// <summary>Kiosk identifier.</summary>
     public required string Id { get; init; }
 
     /// <summary>The URL the kiosk was downloaded from. Same URL = no-op on re-import.</summary>
     public required string KioskUrl { get; init; }
 
+    /// <summary>Current lifecycle state.</summary>
     public KioskStateKind State { get; set; } = KioskStateKind.Downloading;
 
+    /// <summary>Download progress 0-100, only meaningful while State == Downloading.</summary>
     public int? ProgressPercent { get; set; }
 
+    /// <summary>When the kiosk was first imported.</summary>
     public DateTimeOffset ImportedAt { get; init; } = DateTimeOffset.UtcNow;
 
+    /// <summary>When the kiosk was last updated (re-imported with a new URL).</summary>
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     /// <summary>

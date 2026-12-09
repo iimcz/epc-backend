@@ -2,8 +2,10 @@ using System.ComponentModel.DataAnnotations;
 
 namespace emulation_station.Options;
 
+/// <summary>gRPC server settings for the TmsAgent contract (bound to "Grpc").</summary>
 public sealed class GrpcServerOptions
 {
+    /// <summary>Configuration section path.</summary>
     public const string SectionName = "Grpc";
 
     /// <summary>

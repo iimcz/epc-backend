@@ -265,9 +265,12 @@ public sealed class PackageManager(
         return null;
     }
 
+    /// <summary>Outcome of an import call, mapped to the gRPC ImportErrorCode.</summary>
     public enum ImportOutcome
     {
+        /// <summary>Import accepted; the download proceeds in the background.</summary>
         Ok,
+        /// <summary>Request was malformed (unparseable game JSON or missing id).</summary>
         InvalidRequest,
     }
 }

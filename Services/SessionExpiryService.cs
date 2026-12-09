@@ -17,6 +17,7 @@ public sealed class SessionExpiryService(
 {
     private CancellationTokenSource? _cts;
 
+    /// <summary>Starts the background sweeper that stops idle sessions (disabled when the timeout is 0).</summary>
     public Task StartAsync(CancellationToken cancellationToken)
     {
         var timeoutSeconds = stationOptions.Value.SessionIdleTimeoutSeconds;
@@ -31,6 +32,7 @@ public sealed class SessionExpiryService(
         return Task.CompletedTask;
     }
 
+    /// <summary>Stops the sweeper.</summary>
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _cts?.Cancel();
